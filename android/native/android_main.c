@@ -343,9 +343,19 @@ static void seed_re2_config(const char *userdir, int sw, int sh, int fps_cap, co
     snprintf(dir, sizeof dir, "%s/game_overlay", userdir);
     mkdirs(dir);
     snprintf(p, sizeof p, "%s/re2_config.ini", dir);
-    snprintf(mp, sizeof mp, "%s/.cfg_re2_v3", userdir);
+    snprintf(mp, sizeof mp, "%s/.cfg_re2_v6", userdir);
+    long pages = sysconf(_SC_PHYS_PAGES), ps = sysconf(_SC_PAGESIZE);
+    uint64_t ram = (pages > 0 && ps > 0) ? (uint64_t)pages * (uint64_t)ps : (8ull << 30);
+    int low_ram = (ram <= (9ull << 30));
+    int is_low = (preset && strcmp(preset, "low") == 0);
+    const char *il_env = getenv("HP_RE2_INTERLACED");
+    /* Use RE Engine native temporal Interlaced rendering by default on the Low preset
+     * (delivers locked 30 fps on Adreno 730 / mid-range GPUs even under thermal clamp);
+     * Balanced & High stay full progressive unless HP_RE2_INTERLACED=1 is set. */
+    int rmethod = (il_env && *il_env) ? (atoi(il_env) != 0 ? 1 : 0) : (is_low ? 1 : 0);
     char want_sig[128], have_sig[128] = "";
-    snprintf(want_sig, sizeof want_sig, "%s:%d:%dx%d\n", preset ? preset : "balanced", fps_cap, sw, sh);
+    snprintf(want_sig, sizeof want_sig, "%s:%d:%dx%d:r%d:m%d\n",
+             preset ? preset : "balanced", fps_cap, sw, sh, low_ram, rmethod);
     FILE *mf = fopen(mp, "rb");
     if (mf) {
         size_t n = fread(have_sig, 1, sizeof have_sig - 1, mf);
@@ -359,21 +369,23 @@ static void seed_re2_config(const char *userdir, int sw, int sh, int fps_cap, co
         if (mw == sw && mh == sh) res_idx = i;
     }
 
-    /* Default: Balanced (High 3 GB textures, 8x AF, High mesh/shadows, HBAO+, Low Volumetrics,
-     * SSR, SSSS, Contact Shadows, FXAA+TAA, FSR 1.0 Ultra Quality -> ~60 fps on Snapdragon 8 Elite). */
-    int tex = 5, samp = 4, mesh = 2, aa = 3, shd = 3, ao = 2, flare = 0;
+    /* Default: Balanced (High 3 GB textures on >=12 GB RAM or crisp 1 GB textures on <=8 GB RAM,
+     * 8x AF, High mesh/shadows, HBAO+, Low Volumetrics, SSR, SSSS, Contact Shadows, FXAA+TAA, FSR UQ). */
+    int tex = low_ram ? 3 : 5, samp = 4, mesh = 2, aa = 3, shd = 3, ao = 2, flare = 0;
     int vol = 1, refl = 0, ssss = 0, dof = 1, cshd = 0, part = 0, fsr = 1;
     if (preset && strcmp(preset, "low") == 0) {
-        /* Crisp 1 GB textures + 2x AF + Shadow Cache + FSR Quality for locked 60 fps & mid-range GPUs. */
-        tex = 3; samp = 2; mesh = 1; aa = 1; shd = 1; ao = 0; flare = 1;
+        /* Crisp 0.5-1 GB textures + 2x AF + Shadow Cache + FSR Quality for locked 30/60 fps & 8 GB / mid-range GPUs. */
+        tex = low_ram ? 2 : 3; samp = 2; mesh = 1; aa = 1; shd = 1; ao = 0; flare = 1;
         vol = 0; refl = 1; ssss = 1; dof = 1; cshd = 1; part = 1; fsr = 2;
     } else if (preset && strcmp(preset, "high") == 0) {
-        /* High PC fidelity: 4 GB textures, 16x AF, Max mesh/shadows, HBAO+, Mid Volumetrics, Native 100%. */
-        tex = 6; samp = 5; mesh = 3; aa = 3; shd = 4; ao = 2; flare = 0;
+        /* High PC fidelity: 4 GB textures (2 GB on <=8 GB RAM), 16x AF, Max mesh/shadows, HBAO+, Mid Volumetrics, Native 100%. */
+        tex = low_ram ? 4 : 6; samp = 5; mesh = 3; aa = 3; shd = 4; ao = 2; flare = 0;
         vol = 2; refl = 0; ssss = 0; dof = 0; cshd = 0; part = 0; fsr = 0;
     }
-    /* RE2 PCFrame_Rate: 0 = 30 FPS, 1 = 60 FPS, 2 = Variable (Android Vulkan FIFO paces cleanly at 60 Hz). */
-    int fr = (fps_cap == 30) ? 0 : 2;
+    /* Always use PCFrame_Rate=2 (Variable) in RE2 so the precision monotonic pacer in
+     * hp_native_present() is the single source of truth for 30/60 FPS pacing (avoids double-limiting
+     * with RE2's FIXING30 sleeper and prevents 150-300 fps menu thermal spikes on 120 Hz MAILBOX). */
+    int fr = 2;
     FILE *f = fopen(p, "wb");
     if (!f) return;
     fprintf(f,
@@ -396,7 +408,7 @@ static void seed_re2_config(const char *userdir, int sw, int sh, int fps_cap, co
         "PCRefreshRate=0\r\n"
         "PCFrame_Rate=%d\r\n"
         "PCVSync=1\r\n"
-        "PCRenderingMethod=0\r\n"
+        "PCRenderingMethod=%d\r\n"
         "PCImage_Quality=5\r\n"
         "PCTextureQuality=%d\r\n"
         "PCSamplerQuality=%d\r\n"
@@ -422,13 +434,13 @@ static void seed_re2_config(const char *userdir, int sw, int sh, int fps_cap, co
         "PCRaytracingAO=0\r\n"
         "[Display]\r\n"
         "HDRmode=0\r\n",
-        sw, sh, (fps_cap == 30) ? "FIXING30" : "VARIABLE",
-        res_idx, fr, tex, samp, mesh, aa, shd, ao, flare, vol, refl, ssss, dof, cshd, part, fsr);
+        sw, sh, "VARIABLE",
+        res_idx, fr, rmethod, tex, samp, mesh, aa, shd, ao, flare, vol, refl, ssss, dof, cshd, part, fsr);
     fclose(f);
     mf = fopen(mp, "wb");
     if (mf) { fputs(want_sig, mf); fclose(mf); }
-    w64_log("[android] wrote re2_config.ini (DX11 Borderless %dx%d, preset=%s, %d fps, fsr=%d, tex=%d)",
-            sw, sh, preset ? preset : "balanced", fps_cap, fsr, tex);
+    w64_log("[android] wrote re2_config.ini (DX11 Borderless %dx%d, preset=%s, %d fps, rmethod=%d, fsr=%d, tex=%d, low_ram=%d)",
+            sw, sh, preset ? preset : "balanced", fps_cap, rmethod, fsr, tex, low_ram);
 }
 
 static int cmp_str_asc(const void *a, const void *b)

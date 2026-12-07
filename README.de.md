@@ -10,26 +10,28 @@ Eine Clean-Room-On-Device-Rekompilierung (x86-64 → ARM64) von **Resident Evil 
 
 > **Rechtlicher Hinweis:** Es wird deine eigene, legal erworbene PC-Version von *Resident Evil 2 / Biohazard RE:2* (Steam-Beta-Branch `dx11_non-rt`) benötigt. Die APK enthält ausschließlich Open-Source-Runtime-/JIT-Code und kompiliert Funktionen direkt auf dem Gerät aus deiner eigenen `re2.exe` in einen lokalen Cache.
 
-## Android-ARM64-Hardware-Screenshots (AYN Odin3 · Snapdragon 8 Elite · Adreno 830)
+## Android-ARM64-Hardware-Screenshots (AYN Odin3 · Adreno 830 & Galaxy Tab S8 Ultra · Adreno 730)
 
-| Spielbare 3D-Tankstelle (`59,8 fps` · 720p Ausgewogen) | MIZOIL-Innenraum & Taschenlampe (`59,8 fps` · 720p Ausgewogen) |
+| Spielbare 3D-Tankstelle (`59,8 fps` · Odin3 720p Ausgewogen) | MIZOIL-Innenraum & Taschenlampe (`59,8 fps` · Odin3 720p Ausgewogen) |
 |---|---|
 | ![3D-Tankstellen-Gameplay](docs/images/android-gas-station-3d.jpg) | ![Tankstelle Innenraum Taschenlampe](docs/images/android-gas-station-flashlight.jpg) |
 
-| Natives 720p Hoch (`50,5 fps` · 4 GB Tex) | Verifiziertes `8,00 GB` VRAM & Grafikmenü |
+| Galaxy Tab S8 Ultra (`30,0 fps` gelockt · Adreno 730 · Turnip 26) | Natives 720p Hoch (`50,5 fps` · Odin3 4 GB Tex) |
 |---|---|
-| ![Tankstelle 720p Hoch](docs/images/android-gas-station-high.jpg) | ![Grafik VRAM Menü](docs/images/android-graphics-vram.jpg) |
+| ![Tab S8 Ultra Tankstelle 30 FPS](docs/images/android-tabs8u-gas-station-30fps.jpg) | ![Tankstelle 720p Hoch](docs/images/android-gas-station-high.jpg) |
 
-| 3D-Regen-Charakterauswahl & Touch-Overlay | Zweisprachiger Android-Launcher (DE / EN) |
+| Verifiziertes `8,00 GB` VRAM & Grafikmenü | Zweisprachiger Android-Launcher (DE / EN) |
 |---|---|
-| ![Leon 3D-Regen-Menü](docs/images/android-leon-menu-3d.jpg) | ![Android-Launcher](docs/images/android-launcher-de.jpg) |
+| ![Grafik VRAM Menü](docs/images/android-graphics-vram.jpg) | ![Android-Launcher](docs/images/android-launcher-de.jpg) |
 
-> **Hardware-Verifizierung (`v0.3.0`):** Live auf physischer ARM64-Android-Hardware (**AYN Odin3**, Snapdragon 8 Elite / Adreno 830, Android 15) über alle Grafik-Presets verifiziert — **`59,7–59,8 fps`** bei **720p Niedrig** (`1 GB` scharfe Texturen, `59%` GPU), **`58,9–59,8 fps`** bei **720p Ausgewogen** (Standard: `3 GB` High-Texturen, HBAO+, SSR, SSSS, Contact Shadows, `75–78%` GPU, `thermal=0`), **`55,6–56,4 fps`** bei **900p Ausgewogen** (`p99 19,0 ms`) und **`50,3–50,5 fps`** bei **720p Hoch** (`4 GB` Texturen, Max Mesh/Schatten, Mid-Volumetrics, Nativ 100%) — mit fehlerfreiem AAudio (`0/1000` Aussetzer), Offline-Autosaves inkl. Kaltstart-`Continue` und sauberem Beenden/Neustart ohne Force-Stop. Vollständige Benchmark-Matrix in [port/RECOMP_STATUS.md](port/RECOMP_STATUS.md).
+> **Hardware-Verifizierung (`v0.3.1`):**
+> - **AYN Odin3 (Snapdragon 8 Elite · Adreno 830 · 16 GB RAM · Android 15):** **`59,7–59,8 fps`** bei **720p Niedrig**, **`58,9–59,8 fps`** bei **720p Ausgewogen** (Standard: `3 GB` High-Texturen, HBAO+, SSR, SSSS, Contact Shadows, `75–78%` GPU, `thermal=0`), **`55,6–56,4 fps`** bei **900p Ausgewogen** (`p99 19,0 ms`) und **`50,3–50,5 fps`** bei **720p Hoch** (`4 GB` Texturen, Nativ 100%).
+> - **Samsung Galaxy Tab S8 Ultra (Snapdragon 8 Gen 1 · Adreno 730 · 8 GB RAM · Android 16):** **Dauerhaft gelockte `30,0 fps`** out of the box (`720p` `1280×800` Niedrig · Interlaced · Auto **Mesa Turnip 26** Vulkan `1.4.335`) über **1.200 aufeinanderfolgende Frames** im 2+-Minuten-Tankstellen-Dauerlauf (`p50 33,3 ms / p95 33,6 ms / max 35,0 ms`, `thermal_pwrlevel=0`, `3,48 GB` PSS, `0/1000` AAudio-Aussetzer, 23,5-GB-PAK auf SD-Karte). Vollständige Benchmark-Matrix in [port/RECOMP_STATUS.md](port/RECOMP_STATUS.md).
 
 ## Architektur & Features
 - **On-Device Cranelift ARM64 Lazy JIT (`jit/`, `re2jit-v4`):** `iced-x86`-Decoder + Cranelift-`0.138`-ARM64-Backend mit automatischem Splitting für RE-Engine-Megafunktionen (`MAX_INSNS = 4096`), voller `XMM0–XMM15`-NEON-Vektorisierung, Inline-`LOCK`/Atomics, fusionierten `CMP`/`TEST`-Sprüngen, standardmäßig aktivierter ARM64-x86-TSO-Speicherordnung (`SE64_JIT_TSO=3`), Per-Thread-L1-`CodeTable`-Cache, W^X-4-MiB-Slabs, Win64-SEH, Cross-Frame-`setjmp`/`longjmp` und persistentem Disk-Cache (inkl. automatischer Bereinigung alter Cache-Versionen).
-- **Direct3D 11 → Vulkan (`gfx/dxvk/`, `gfx/hp_d3d11.cpp`):** DXVK-Native `1.9.2b` mit Mobil-TBDR-Fixes (`HP_DXVK_IMPLICIT_FLUSH=0`, `d3d11.floatControls = False`, `d3d11.relaxedBarriers = True`, `dxgi.maxFrameLatency = 3`, Adreno-UMA-`VK_EXT_memory_budget`-Fallback, Mega-Compute-Shader-Guard, Zero-Copy-`ID3D11DeviceContext`-Fastpaths, Fence-basiertes `DxvkGpuEvent`, opakes Present-Alpha, `libadrenotools` mit Auto-Turnip für Adreno 6xx, System-Vulkan für Adreno 7xx/8xx & Mali sowie Import eigener `.zip`/`.so`-Vulkan-Treiber).
-- **Win64-Runtime (`runtime/src/`):** Echte Per-Thread-Win32-Message-Queues (`PostThreadMessageW`), echte `re2_config.ini`-INI-Persistenz (`game_overlay/` COW mit `DirectX11`-Guard), echte `SetupDi`/`D3DKMT`-VRAM-Meldung (`8,00 GB` auf Odin3), lock-free Atomic+Futex-SRW-Locks, WASAPI 48 kHz Stereo-Float → SDL3 AAudio, natives XInput-Gamepad + RE2-Touch-Overlay und asynchrone Offline-Spielstände (`ISteamRemoteStorage014`) unter `Android/media/ch.plum.re2recomp/saves/`.
+- **Direct3D 11 → Vulkan (`gfx/dxvk/`, `gfx/hp_d3d11.cpp`):** DXVK-Native `1.9.2b` mit Mobil-TBDR-Optimierungen (`VK_ATTACHMENT_STORE_OP_NONE` für Read-Only-Depth, opakes Fullscreen-`LOAD_OP_DONT_CARE`, Subpass-Dependency-Optimierung, `NO_ROBUST`/`NO_INVPOS`, `d3d11.floatControls = False`, `d3d11.relaxedBarriers = True`, `dxgi.maxFrameLatency = 3`, monotoner `30/60-FPS`-Präzisions-Pacer, Adreno-UMA-Fallback, Mega-Compute-Guard, Zero-Copy-`ID3D11DeviceContext`-Fastpaths, `libadrenotools` mit Auto-Turnip 26 für Adreno 6xx & Legacy-Vulkan-`< 1.3`-Adreno-7xx, System-Vulkan für Adreno 7xx `>= 1.3`/8xx & Mali sowie Import eigener `.zip`/`.so`-Treiber).
+- **Win64-Runtime (`runtime/src/`):** Big.LITTLE-Performance-Core-Erkennung (`w64_reported_cpus()`), lock-free Atomic+Futex-SRW-Locks, `H_EVENT` und rekursive `CRITICAL_SECTION`, echte Per-Thread-Win32-Message-Queues (`PostThreadMessageW`), echte `re2_config.ini`-INI-Persistenz (`game_overlay/` COW mit `DirectX11`-Guard), RAM-abhängige `SetupDi`/`D3DKMT`-VRAM-Meldung (`8,00 GB` ab 12 GB / `3,00 GB` auf 8 GB), WASAPI 48 kHz Stereo-Float → SDL3 AAudio, natives XInput-Gamepad + RE2-Touch-Overlay und asynchrone Offline-Spielstände (`ISteamRemoteStorage014`) unter `Android/media/ch.plum.re2recomp/saves/`.
 - **Speicher, Presets & Lifecycle:** Automatische SD-Karten-Erkennung (`getExternalFilesDirs`) für das ~23,5 GB große `re_chunk_000.pak`, Ordner- & ZIP64-Import im zweisprachigen Launcher (EN/DE), Presets (`Niedrig / Ausgewogen / Hoch`), Skalierung (`540p / 720p / 900p / Nativ`), isolierter `:game`-Prozess für saubere Neustarts ohne Force-Stop und 1-Tap-Diagnose-Log-Kopie.
 
 ## Benötigte PC-Dateien
@@ -41,4 +43,4 @@ Wähle in Steam den Beta-Branch **`dx11_non-rt`** (DirectX 11 ohne Raytracing) u
 ```sh
 ./build.sh --lazy
 ```
-Erzeugt eine 16-KiB-ausgerichtete, v2+v3-signierte Clean-Room-ARM64-APK unter `out/ResidentEvil2-Android-Lazy-0.3.0.apk` inkl. `out/SHA256SUMS.txt`.
+Erzeugt eine 16-KiB-ausgerichtete, v2+v3-signierte Clean-Room-ARM64-APK unter `out/ResidentEvil2-Android-Lazy-0.3.1.apk` inkl. `out/SHA256SUMS.txt`.

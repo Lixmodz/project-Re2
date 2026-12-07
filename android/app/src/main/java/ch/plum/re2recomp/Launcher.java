@@ -182,10 +182,21 @@ public class Launcher extends Activity {
         return getString(R.string.drv_auto);
     }
 
+    private boolean isLowRamDevice() {
+        android.app.ActivityManager am = (android.app.ActivityManager) getSystemService(ACTIVITY_SERVICE);
+        if (am == null) return false;
+        android.app.ActivityManager.MemoryInfo mi = new android.app.ActivityManager.MemoryInfo();
+        am.getMemoryInfo(mi);
+        return mi.totalMem > 0L && mi.totalMem <= (9L << 30);
+    }
+
+    private String defaultPreset() { return isLowRamDevice() ? "low" : "balanced"; }
+    private int defaultFps() { return isLowRamDevice() ? 30 : 60; }
+
     private void updateSettingButtons() {
         SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
 
-        String preset = p.getString(PREF_PRESET, "balanced");
+        String preset = p.getString(PREF_PRESET, defaultPreset());
         int pStr = R.string.preset_low;
         if ("balanced".equals(preset)) pStr = R.string.preset_balanced;
         else if ("high".equals(preset)) pStr = R.string.preset_high;
@@ -198,7 +209,7 @@ public class Launcher extends Activity {
         else if ("native".equals(res)) resStr = R.string.res_native;
         resBtn.setText(getString(R.string.setting_res, getString(resStr)));
 
-        int fps = p.getInt(PREF_FPS, 60);
+        int fps = p.getInt(PREF_FPS, defaultFps());
         fpsBtn.setText(getString(R.string.setting_fps, getString(fps == 30 ? R.string.fps_30 : R.string.fps_60)));
 
         String touch = p.getString(PREF_TOUCH, "auto");
@@ -218,8 +229,8 @@ public class Launcher extends Activity {
         boolean perf = p.getBoolean(PREF_PERF_LOG, true);
         perfLogBtn.setText(getString(R.string.setting_perf_log, getString(perf ? R.string.opt_on : R.string.opt_off)));
 
-        String cpus = p.getString(PREF_CPU_CORES, "6");
-        cpuBtn.setText(getString(R.string.setting_cpu_cores, cpus));
+        String cpus = p.getString(PREF_CPU_CORES, "auto");
+        cpuBtn.setText(getString(R.string.setting_cpu_cores, "auto".equals(cpus) ? "Auto" : cpus));
         String sh = p.getString(PREF_SHADER_THREADS, "2");
         shaderBtn.setText(getString(R.string.setting_shader_threads, sh));
         String asp = p.getString(PREF_ASPECT, "full");
@@ -278,8 +289,8 @@ public class Launcher extends Activity {
           .append(" (Android ").append(Build.VERSION.RELEASE).append(" / API ").append(Build.VERSION.SDK_INT).append(")\n");
         sb.append("Launcher Settings: res=").append(p.getString(PREF_RES, "720"))
           .append(" aspect=").append(p.getString(PREF_ASPECT, "full"))
-          .append(" preset=").append(p.getString(PREF_PRESET, "balanced"))
-          .append(" fps=").append(p.getInt(PREF_FPS, 60))
+          .append(" preset=").append(p.getString(PREF_PRESET, defaultPreset()))
+          .append(" fps=").append(p.getInt(PREF_FPS, defaultFps()))
           .append(" driver=").append(p.getString(VulkanDriverManager.PREF_DRIVER_MODE, "auto"))
           .append(" touch=").append(p.getString(PREF_TOUCH, "auto"))
           .append(" hud=").append(p.getBoolean(PREF_FPS_HUD, false))
@@ -406,7 +417,7 @@ public class Launcher extends Activity {
         presetBtn = new Button(this);
         presetBtn.setOnClickListener(v -> {
             SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
-            String cur = p.getString(PREF_PRESET, "balanced");
+            String cur = p.getString(PREF_PRESET, defaultPreset());
             String next = "low".equals(cur) ? "balanced" : "balanced".equals(cur) ? "high" : "low";
             p.edit().putString(PREF_PRESET, next).apply();
             updateSettingButtons();
@@ -422,7 +433,7 @@ public class Launcher extends Activity {
         fpsBtn = new Button(this);
         fpsBtn.setOnClickListener(v -> {
             SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
-            int next = p.getInt(PREF_FPS, 60) == 60 ? 30 : 60;
+            int next = p.getInt(PREF_FPS, defaultFps()) == 60 ? 30 : 60;
             p.edit().putInt(PREF_FPS, next).apply();
             updateSettingButtons();
         });
@@ -497,8 +508,8 @@ public class Launcher extends Activity {
         cpuBtn = new Button(this);
         cpuBtn.setOnClickListener(v -> {
             SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
-            String cur = p.getString(PREF_CPU_CORES, "6");
-            String next = "6".equals(cur) ? "4" : "4".equals(cur) ? "8" : "6";
+            String cur = p.getString(PREF_CPU_CORES, "auto");
+            String next = "auto".equals(cur) ? "6" : "6".equals(cur) ? "4" : "4".equals(cur) ? "8" : "auto";
             p.edit().putString(PREF_CPU_CORES, next).apply();
             updateSettingButtons();
         });
@@ -650,13 +661,13 @@ public class Launcher extends Activity {
         i.putExtra("user_dir", userDir(this).getAbsolutePath());
         i.putExtra("save_dir", saveDir(this).getAbsolutePath());
         i.putExtra("res_mode", p.getString(PREF_RES, "720"));
-        i.putExtra("gfx_preset", p.getString(PREF_PRESET, "balanced"));
-        i.putExtra("fps_cap", p.getInt(PREF_FPS, 60));
+        i.putExtra("gfx_preset", p.getString(PREF_PRESET, defaultPreset()));
+        i.putExtra("fps_cap", p.getInt(PREF_FPS, defaultFps()));
         i.putExtra("touch_mode", p.getString(PREF_TOUCH, "auto"));
         i.putExtra("fps_hud", p.getBoolean(PREF_FPS_HUD, false));
         i.putExtra("adreno_turbo", p.getBoolean(PREF_ADRENO_TURBO, false));
         i.putExtra("perf_log", p.getBoolean(PREF_PERF_LOG, true));
-        i.putExtra("cpu_cores", p.getString(PREF_CPU_CORES, "6"));
+        i.putExtra("cpu_cores", p.getString(PREF_CPU_CORES, "auto"));
         i.putExtra("shader_threads", p.getString(PREF_SHADER_THREADS, "2"));
         i.putExtra("aspect_mode", p.getString(PREF_ASPECT, "full"));
         VulkanDriverManager.CustomDriver cd = VulkanDriverManager.findSelected(this, p);

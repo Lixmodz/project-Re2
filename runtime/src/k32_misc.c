@@ -306,15 +306,76 @@ static void CreatePipe_(CPU *c) { w64_set_last_error(5); RET(0); }
 static void SetNamedPipeHandleState_(CPU *c) { RET(0); }
 static void EnumResourceNamesW_(CPU *c) { RET(0); }
 
+int w64_reported_cpus(void)
+{
+    static int cached = 0;
+    if (cached > 0) return cached;
+    long online = sysconf(_SC_NPROCESSORS_ONLN);
+    if (online < 1) online = 4;
+    if (online > 32) online = 32;
+    const char *env = getenv("W64_MAX_CPUS");
+    if (!env || !*env) env = getenv("W64_NCPU");
+    if (env && *env) {
+        int v = atoi(env);
+        if (v >= 1 && v <= (int)online) {
+            cached = v;
+            w64_log("[cpu] reporting %d/%ld logical CPUs (W64_NCPU/W64_MAX_CPUS)", cached, online);
+            return cached;
+        }
+    }
+#ifdef __ANDROID__
+    /* On heterogeneous big.LITTLE SoCs (e.g. 4x A510 LITTLE + 3x Gold + 1x Prime),
+     * reporting all 8 cores causes RE Engine's synchronous per-frame job graph to schedule
+     * worker barriers across slow efficiency cores (capacity ~25% of prime), causing millions
+     * of context switches and thermal throttling. Count performance cores (>= 50% of max
+     * cpu_capacity, fallback >= 70% of max freq); all-big SoCs (e.g. 8 Elite) keep all 8. */
+    uint64_t vals[32] = { 0 }, max_v = 0;
+    int have = 0;
+    for (int i = 0; i < (int)online; i++) {
+        char p[128];
+        snprintf(p, sizeof p, "/sys/devices/system/cpu/cpu%d/cpu_capacity", i);
+        FILE *f = fopen(p, "r");
+        if (!f) continue;
+        unsigned long long v = 0;
+        if (fscanf(f, "%llu", &v) == 1 && v > 0) { vals[i] = (uint64_t)v; if (v > max_v) max_v = (uint64_t)v; have++; }
+        fclose(f);
+    }
+    int thresh_pct = 50;
+    if (have != (int)online || max_v == 0) {
+        have = 0; max_v = 0; thresh_pct = 70;
+        for (int i = 0; i < (int)online; i++) {
+            char p[128];
+            snprintf(p, sizeof p, "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", i);
+            FILE *f = fopen(p, "r");
+            if (!f) continue;
+            unsigned long long v = 0;
+            if (fscanf(f, "%llu", &v) == 1 && v > 0) { vals[i] = (uint64_t)v; if (v > max_v) max_v = (uint64_t)v; have++; }
+            fclose(f);
+        }
+    }
+    if (have == (int)online && max_v > 0) {
+        int perf = 0;
+        for (int i = 0; i < (int)online; i++) {
+            if (vals[i] * 100ull >= max_v * (uint64_t)thresh_pct) perf++;
+        }
+        if (perf >= 4 && perf < (int)online) {
+            cached = perf;
+            w64_log("[cpu] reporting %d/%ld logical CPUs (big.LITTLE perf cores >=%d%% of %llu)",
+                    cached, online, thresh_pct, (unsigned long long)max_v);
+            return cached;
+        }
+    }
+#endif
+    cached = (int)online;
+    return cached;
+}
 static void sysinfo(uint8_t *b)
 {
     memset(b, 0, 48);
     uint16_t arch = 9; memcpy(b, &arch, 2);
     uint32_t page = 4096; memcpy(b + 4, &page, 4);
     uint64_t lo = 0x10000, hi = 0x00007FFFFFFEFFFFull; memcpy(b + 8, &lo, 8); memcpy(b + 16, &hi, 8);
-    long n = sysconf(_SC_NPROCESSORS_ONLN);
-    { const char *e = getenv("W64_NCPU"); if (e && atoi(e) > 0) n = atoi(e); }
-    if (n < 1) n = 1; if (n > 32) n = 32;
+    long n = w64_reported_cpus();
     uint64_t mask = (n >= 64) ? ~0ull : ((1ull << n) - 1); memcpy(b + 24, &mask, 8);
     uint32_t np = (uint32_t)n; memcpy(b + 32, &np, 4);
     uint32_t pt = 8664; memcpy(b + 36, &pt, 4);

@@ -615,9 +615,49 @@ extern "C" void hp_stutter_add_susp(uint64_t us) {
     g_st_sp_n.fetch_add(1, std::memory_order_relaxed);
     g_st_sp_us.fetch_add(us, std::memory_order_relaxed);
 }
-static uint64_t mono_us() {
+static uint64_t mono_ns() {
     struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
-    return (uint64_t)t.tv_sec * 1000000ull + (uint64_t)t.tv_nsec / 1000ull;
+    return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec;
+}
+static uint64_t mono_us() { return mono_ns() / 1000ull; }
+/* Precision monotonic frame pacer driven by W64_FPS_CAP (or HP_FPS_LIMIT override; 0 = uncapped).
+ * Prevents 120 Hz MAILBOX displays from spinning menus/loading at 150-300 fps and heating the SoC,
+ * and locks 30 FPS mode to exact 33.33 ms intervals (4x divider on 120 Hz, 2x on 60 Hz). */
+static void pace_frame_if_capped() {
+    static int cap = -2;
+    if (cap == -2) {
+        const char* ovr = getenv("HP_FPS_LIMIT");
+        if (ovr && *ovr) {
+            cap = atoi(ovr);
+        } else {
+            const char* e = getenv("W64_FPS_CAP");
+            cap = (e && *e) ? atoi(e) : 0;
+        }
+        if (cap > 0) w64_log("[dxgi] frame pacer active: %d fps (%.2f ms)", cap, 1000.0 / cap);
+    }
+    if (cap <= 0) return;
+    static uint64_t next_ns = 0;
+    const uint64_t period_ns = 1000000000ull / (uint64_t)cap;
+    uint64_t now = mono_ns();
+    if (next_ns == 0 || now > next_ns + period_ns) {
+        next_ns = now + period_ns;
+        return;
+    }
+    if (now < next_ns) {
+        if (next_ns - now > 600000ull) {
+            uint64_t wake = next_ns - 400000ull;
+            struct timespec ts;
+            ts.tv_sec = (time_t)(wake / 1000000000ull);
+            ts.tv_nsec = (long)(wake % 1000000000ull);
+            clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, nullptr);
+        }
+        while ((now = mono_ns()) < next_ns) {
+#if defined(__aarch64__)
+            __asm__ __volatile__("yield" ::: "memory");
+#endif
+        }
+    }
+    next_ns += period_ns;
 }
 extern "C" int32_t hp_native_present(int kind, void* self, uint64_t fn, uint32_t sync, uint32_t flags, const void* params) {
     static int sync_ovr = -2;
@@ -632,6 +672,7 @@ extern "C" int32_t hp_native_present(int kind, void* self, uint64_t fn, uint32_t
     else
         hr = reinterpret_cast<HRESULT (*)(void*, UINT, UINT)>(fn)(self, sync, flags);
     hp_wsi_present_end();
+    if (!(flags & DXGI_PRESENT_TEST)) pace_frame_if_capped();
     uint64_t pt1 = st ? mono_us() : 0;
     static unsigned long n, bad;
     n++;

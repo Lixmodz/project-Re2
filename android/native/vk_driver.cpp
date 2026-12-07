@@ -77,8 +77,9 @@ static std::string readKgslModel() {
     return std::string(buf, n);
 }
 
-static std::string querySystemVulkanGpu(uint32_t* outVendorId) {
+static std::string querySystemVulkanGpu(uint32_t* outVendorId, uint32_t* outApiVersion) {
     if (outVendorId) *outVendorId = 0;
+    if (outApiVersion) *outApiVersion = 0;
     void* sysVk = dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL);
     if (!sysVk) return {};
     auto gipa = reinterpret_cast<PFN_vkGetInstanceProcAddr>(dlsym(sysVk, "vkGetInstanceProcAddr"));
@@ -103,6 +104,7 @@ static std::string querySystemVulkanGpu(uint32_t* outVendorId) {
                     VkPhysicalDeviceProperties props{};
                     getProps(dev, &props);
                     if (outVendorId) *outVendorId = props.vendorID;
+                    if (outApiVersion) *outApiVersion = props.apiVersion;
                     name = props.deviceName;
                 }
                 if (destroyInst) destroyInst(inst, nullptr);
@@ -113,7 +115,7 @@ static std::string querySystemVulkanGpu(uint32_t* outVendorId) {
     return name;
 }
 
-static bool isTurnipAutoGpu(const std::string& raw, uint32_t vendorId) {
+static bool isTurnipAutoGpu(const std::string& raw, uint32_t vendorId, uint32_t sysApiVersion) {
     if (vendorId != 0 && vendorId != 0x5143) return false; // 0x5143 = Qualcomm
     std::string lower;
     lower.reserve(raw.size());
@@ -123,7 +125,14 @@ static bool isTurnipAutoGpu(const std::string& raw, uint32_t vendorId) {
     pos += 6;
     while (pos < lower.size() && !std::isdigit(static_cast<unsigned char>(lower[pos]))) ++pos;
     if (pos >= lower.size()) return false;
-    return lower[pos] == '6'; // Auto-Turnip ONLY on Adreno 6xx
+    if (lower[pos] == '6') return true; // Adreno 6xx: always Auto-Turnip
+    /* Adreno 7xx shipping legacy Vulkan < 1.3 (e.g. Samsung Tab S8 / S22 Adreno 730 on Qualcomm
+     * 512.615.98 Vulkan 1.1.128) suffers severe RE Engine post-process corruption on stock driver;
+     * bundled Mesa Turnip provides Vulkan 1.4+ and clean rendering. Adreno 7xx >= 1.3 and 8xx
+     * (e.g. Odin 3 Adreno 830) stay on System Vulkan. */
+    if (lower[pos] == '7' && sysApiVersion > 0 && sysApiVersion < VK_MAKE_API_VERSION(0, 1, 3, 0))
+        return true;
+    return false;
 }
 #endif
 
@@ -134,9 +143,10 @@ extern "C" void re2LoadCustomVulkanDriver(const char* tempDir) {
         adrenotools_set_turbo(true);
         __android_log_print(ANDROID_LOG_INFO, "RE2Recomp", "Adreno turbo clocks enabled (adrenotools_set_turbo)");
     }
-    uint32_t vendorId = 0;
+    uint32_t vendorId = 0, sysApiVersion = 0;
     std::string detectedGpu = readKgslModel();
-    if (detectedGpu.empty()) detectedGpu = querySystemVulkanGpu(&vendorId);
+    std::string vkGpu = querySystemVulkanGpu(&vendorId, &sysApiVersion);
+    if (detectedGpu.empty()) detectedGpu = vkGpu;
     if (!detectedGpu.empty()) std::snprintf(g_vk_gpu, sizeof(g_vk_gpu), "%s", detectedGpu.c_str());
 
     Dl_info dli{};
@@ -171,7 +181,7 @@ extern "C" void re2LoadCustomVulkanDriver(const char* tempDir) {
             drvDir = hooks;
             drvLib = "libvulkan_turnip.so";
         } else {
-            if (!isTurnipAutoGpu(detectedGpu, vendorId)) {
+            if (!isTurnipAutoGpu(detectedGpu, vendorId, sysApiVersion)) {
                 setSummary("Vulkan driver: System (auto, gpu='%s')", detectedGpu.c_str());
                 return;
             }

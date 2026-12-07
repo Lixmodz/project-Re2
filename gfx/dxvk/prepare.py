@@ -882,7 +882,7 @@ replace("src/dxvk/dxvk_shader.cpp",
         "  : m_stage(stage), m_code(code), m_spirvBytes(code.size()), m_interface(iface),\n    m_options(options), m_constData(std::move(constData)) {")
 replace("src/dxvk/dxvk_context.cpp",
         '#include "dxvk_context.h"\n',
-        '#include "dxvk_context.h"\n#include <cstdlib>\n#include <cstring>\n#include <mutex>\n#include <unordered_set>\n')
+        '#include "dxvk_context.h"\n#include <algorithm>\n#include <cstdlib>\n#include <cstring>\n#include <mutex>\n#include <unordered_set>\n')
 replace("src/dxvk/dxvk_context.cpp",
         "  void DxvkContext::dispatch(\n          uint32_t x,\n          uint32_t y,\n          uint32_t z) {\n",
         "  static bool hpAdrenoSkipMegaCs(const Rc<DxvkDevice>& dev, const Rc<DxvkShader>& cs) {\n"
@@ -1133,6 +1133,533 @@ replace("src/dxvk/dxvk_context.cpp",
         "\n"
         "    m_state.vi.vertexBuffers[binding] = buffer;\n"
         "    m_flags.set(DxvkContextFlag::GpDirtyVertexBuffers);")
+
+# ---- Adreno TBDR & GPU optimization A/B switches + HP_GPU_PROF hardware timestamp profiler ----
+# 1) Full implicit-flush control for ExecuteCommandList / UpdateSubresource* (HP_DXVK_FULL_NO_IFLUSH=1)
+replace("src/d3d11/d3d11_context_imm.cpp",
+        "    // As an optimization, flush everything if the\n"
+        "    // number of pending draw calls is high enough.\n"
+        "    FlushImplicit(FALSE);",
+        "    static int fullNoIflush = -1;\n"
+        "    if (fullNoIflush < 0) { const char* e = getenv(\"HP_DXVK_FULL_NO_IFLUSH\"); fullNoIflush = (e && atoi(e) != 0) ? 1 : 0; }\n"
+        "    if (!fullNoIflush) FlushImplicit(FALSE);")
+replace("src/d3d11/d3d11_context_imm.cpp",
+        "    FlushImplicit(FALSE);\n\n"
+        "    D3D11DeviceContext::UpdateSubresource(",
+        "    { static int f = -1; if (f < 0) { const char* e = getenv(\"HP_DXVK_FULL_NO_IFLUSH\"); f = (e && atoi(e) != 0) ? 1 : 0; }\n"
+        "      if (!f) FlushImplicit(FALSE); }\n\n"
+        "    D3D11DeviceContext::UpdateSubresource(")
+replace("src/d3d11/d3d11_context_imm.cpp",
+        "    FlushImplicit(FALSE);\n\n"
+        "    D3D11DeviceContext::UpdateSubresource1(",
+        "    { static int f = -1; if (f < 0) { const char* e = getenv(\"HP_DXVK_FULL_NO_IFLUSH\"); f = (e && atoi(e) != 0) ? 1 : 0; }\n"
+        "      if (!f) FlushImplicit(FALSE); }\n\n"
+        "    D3D11DeviceContext::UpdateSubresource1(")
+
+# 1b) Optional FlushImplicit interval override (HP_DXVK_FLUSH_US; default stays MinFlushIntervalUs=750
+# because larger intervals lower KGSL gpu_busy below msm-adreno-tz ramp thresholds on Adreno 730 Turnip).
+replace("src/d3d11/d3d11_context_imm.cpp",
+        "      uint32_t delay = MinFlushIntervalUs\n"
+        "                     + IncFlushIntervalUs * pending;\n",
+        "      static int hpFlushUs = -1;\n"
+        "      if (hpFlushUs < 0) {\n"
+        "        const char* e = getenv(\"HP_DXVK_FLUSH_US\");\n"
+        "        hpFlushUs = (e && *e) ? atoi(e) : int(MinFlushIntervalUs);\n"
+        "      }\n"
+        "      uint32_t baseUs = uint32_t(hpFlushUs > 0 ? hpFlushUs : int(MinFlushIntervalUs));\n"
+        "      uint32_t incUs  = baseUs > MinFlushIntervalUs ? (baseUs / 3) : uint32_t(IncFlushIntervalUs);\n"
+        "      uint32_t delay  = baseUs + incUs * pending;\n")
+
+# 2) Disable robustBufferAccess / robustBufferAccess2 / robustImageAccess2 on Android by default
+# (keeps nullDescriptor = VK_TRUE for D3D11 safety; HP_DXVK_NO_ROBUST=0 re-enables bounds checks).
+replace("src/d3d11/d3d11_device.cpp",
+        "    enabled.core.features.robustBufferAccess                      = VK_TRUE;\n",
+        "    const std::string hpNoRobEnv = env::getEnvVar(\"HP_DXVK_NO_ROBUST\");\n"
+        "#ifdef __ANDROID__\n"
+        "    const bool hpNoRobust = hpNoRobEnv.empty() || hpNoRobEnv != \"0\";\n"
+        "#else\n"
+        "    const bool hpNoRobust = !hpNoRobEnv.empty() && hpNoRobEnv != \"0\";\n"
+        "#endif\n"
+        "    enabled.core.features.robustBufferAccess                      = hpNoRobust ? VK_FALSE : VK_TRUE;\n")
+replace("src/d3d11/d3d11_device.cpp",
+        "    enabled.extRobustness2.robustBufferAccess2                    = supported.extRobustness2.robustBufferAccess2;\n"
+        "    enabled.extRobustness2.robustImageAccess2                     = supported.extRobustness2.robustImageAccess2;\n",
+        "    enabled.extRobustness2.robustBufferAccess2                    = hpNoRobust ? VK_FALSE : supported.extRobustness2.robustBufferAccess2;\n"
+        "    enabled.extRobustness2.robustImageAccess2                     = hpNoRobust ? VK_FALSE : supported.extRobustness2.robustImageAccess2;\n"
+        "    if (hpNoRobust) Logger::info(\"hp: robustBuffer/ImageAccess disabled on Android (nullDescriptor kept)\");\n")
+
+# 3) Env overrides for ignoreGraphicsBarriers, invariantPosition (default false on Android), useRawSsbo
+replace("src/d3d11/d3d11_options.cpp",
+        "#include <unordered_map>\n",
+        "#include <cstdlib>\n#include <cstring>\n#include <unordered_map>\n")
+replace("src/d3d11/d3d11_options.cpp",
+        "    this->ignoreGraphicsBarriers = config.getOption<bool>(\"d3d11.ignoreGraphicsBarriers\", false);\n",
+        "    this->ignoreGraphicsBarriers = config.getOption<bool>(\"d3d11.ignoreGraphicsBarriers\", false);\n"
+        "    if (const char* e = getenv(\"HP_DXVK_IGB\")) if (!strcmp(e, \"1\")) this->ignoreGraphicsBarriers = true;\n")
+replace("src/d3d11/d3d11_options.cpp",
+        "    this->invariantPosition     = config.getOption<bool>(\"d3d11.invariantPosition\", true);\n",
+        "#ifdef __ANDROID__\n"
+        "    this->invariantPosition     = config.getOption<bool>(\"d3d11.invariantPosition\", false);\n"
+        "#else\n"
+        "    this->invariantPosition     = config.getOption<bool>(\"d3d11.invariantPosition\", true);\n"
+        "#endif\n"
+        "    if (const char* e = getenv(\"HP_DXVK_NO_INVPOS\")) this->invariantPosition = (!strcmp(e, \"0\"));\n")
+replace("src/dxvk/dxvk_options.cpp",
+        "#include \"dxvk_options.h\"\n",
+        "#include \"dxvk_options.h\"\n#include <cstdlib>\n#include <cstring>\n")
+replace("src/dxvk/dxvk_options.cpp",
+        "    useRawSsbo            = config.getOption<Tristate>(\"dxvk.useRawSsbo\",             Tristate::Auto);\n",
+        "    useRawSsbo            = config.getOption<Tristate>(\"dxvk.useRawSsbo\",             Tristate::Auto);\n"
+        "    if (const char* r = getenv(\"HP_DXVK_RAW_SSBO\")) {\n"
+        "      if (!strcmp(r, \"1\")) useRawSsbo = Tristate::True; else if (!strcmp(r, \"0\")) useRawSsbo = Tristate::False;\n"
+        "    }\n")
+
+# 4) Render-pass subpass-dependency & TBDR storeOp optimization
+#    - HP_DXVK_RP_OPT (default 2 on Android): omits unconditional 0->0 self-subpass dependency
+#      (RE2 emits 0 RT readback barriers) and narrows 0->EXTERNAL stages so VS of Pass N+1 overlaps FS of Pass N.
+#    - VK_QCOM_render_pass_store_ops / VK_EXT_load_store_op_none (HP_DXVK_TBDR_OPT, default 1 on Android):
+#      uses VK_ATTACHMENT_STORE_OP_NONE_QCOM (1000301000) for read-only depth/stencil attachments so Adreno/Mali
+#      TBDR GPUs never flush unmodified depth/stencil tiles from GMEM back to LPDDR5X RAM.
+replace("src/dxvk/dxvk_extensions.h",
+        "    DxvkExt khrCreateRenderPass2              = { VK_KHR_CREATE_RENDERPASS_2_EXTENSION_NAME,                DxvkExtMode::Optional };\n",
+        "    DxvkExt khrCreateRenderPass2              = { VK_KHR_CREATE_RENDERPASS_2_EXTENSION_NAME,                DxvkExtMode::Optional };\n"
+        "    DxvkExt extLoadStoreOpNone                = { \"VK_EXT_load_store_op_none\",                              DxvkExtMode::Optional };\n"
+        "    DxvkExt qcomRenderPassStoreOps            = { VK_QCOM_RENDER_PASS_STORE_OPS_EXTENSION_NAME,             DxvkExtMode::Optional };\n")
+replace("src/dxvk/dxvk_adapter.cpp",
+        "    std::array<DxvkExt*, 28> devExtensionList = {{\n",
+        "    std::array<DxvkExt*, 30> devExtensionList = {{\n")
+replace("src/dxvk/dxvk_adapter.cpp",
+        "      &devExtensions.khrCreateRenderPass2,\n",
+        "      &devExtensions.khrCreateRenderPass2,\n"
+        "      &devExtensions.extLoadStoreOpNone,\n"
+        "      &devExtensions.qcomRenderPassStoreOps,\n")
+replace("src/dxvk/dxvk_renderpass.h",
+        "    DxvkRenderPass(\n"
+        "      const Rc<vk::DeviceFn>&       vkd,\n"
+        "      const DxvkRenderPassFormat&   fmt);\n",
+        "    DxvkRenderPass(\n"
+        "      const Rc<vk::DeviceFn>&       vkd,\n"
+        "      const DxvkRenderPassFormat&   fmt,\n"
+        "            bool                    hasStoreOpNone = false);\n")
+replace("src/dxvk/dxvk_renderpass.h",
+        "    Rc<vk::DeviceFn>        m_vkd;\n"
+        "    DxvkRenderPassFormat    m_format;\n"
+        "    VkRenderPass            m_default;\n",
+        "    Rc<vk::DeviceFn>        m_vkd;\n"
+        "    DxvkRenderPassFormat    m_format;\n"
+        "    bool                    m_hasStoreOpNone;\n"
+        "    VkRenderPass            m_default;\n")
+replace("src/dxvk/dxvk_renderpass.h",
+        "    const Rc<vk::DeviceFn> m_vkd;\n",
+        "    const Rc<vk::DeviceFn> m_vkd;\n"
+        "    bool                   m_hasStoreOpNone = false;\n")
+replace("src/dxvk/dxvk_renderpass.cpp",
+        "#include \"dxvk_renderpass.h\"\n",
+        "#include \"dxvk_renderpass.h\"\n#include <cstdlib>\n")
+replace("src/dxvk/dxvk_renderpass.cpp",
+        "  DxvkRenderPass::DxvkRenderPass(\n"
+        "    const Rc<vk::DeviceFn>&       vkd,\n"
+        "    const DxvkRenderPassFormat&   fmt)\n"
+        "  : m_vkd(vkd), m_format(fmt),\n"
+        "    m_default(createRenderPass(DxvkRenderPassOps())) {",
+        "  DxvkRenderPass::DxvkRenderPass(\n"
+        "    const Rc<vk::DeviceFn>&       vkd,\n"
+        "    const DxvkRenderPassFormat&   fmt,\n"
+        "          bool                    hasStoreOpNone)\n"
+        "  : m_vkd(vkd), m_format(fmt),\n"
+        "    m_hasStoreOpNone(hasStoreOpNone),\n"
+        "    m_default(createRenderPass(DxvkRenderPassOps())) {")
+replace("src/dxvk/dxvk_renderpass.cpp",
+        "      desc.loadOp         = ops.depthOps.loadOpD;\n"
+        "      desc.storeOp        = VK_ATTACHMENT_STORE_OP_STORE;\n"
+        "      desc.stencilLoadOp  = ops.depthOps.loadOpS;\n"
+        "      desc.stencilStoreOp = VK_ATTACHMENT_STORE_OP_STORE;\n",
+        "      static int tbdrStore = -1;\n"
+        "      if (tbdrStore < 0) { const char* e = getenv(\"HP_DXVK_TBDR_OPT\"); tbdrStore = (e && *e) ? atoi(e) : 1; }\n"
+        "      bool roDepth = m_hasStoreOpNone && tbdrStore > 0\n"
+        "                  && m_format.depth.layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;\n"
+        "      desc.loadOp         = ops.depthOps.loadOpD;\n"
+        "      desc.storeOp        = roDepth ? VK_ATTACHMENT_STORE_OP_NONE_QCOM : VK_ATTACHMENT_STORE_OP_STORE;\n"
+        "      desc.stencilLoadOp  = ops.depthOps.loadOpS;\n"
+        "      desc.stencilStoreOp = roDepth ? VK_ATTACHMENT_STORE_OP_NONE_QCOM : VK_ATTACHMENT_STORE_OP_STORE;\n")
+replace("src/dxvk/dxvk_renderpass.cpp",
+        "  DxvkRenderPassPool::DxvkRenderPassPool(const DxvkDevice* device)\n"
+        "  : m_vkd(device->vkd()) {\n"
+        "    \n"
+        "  }",
+        "  DxvkRenderPassPool::DxvkRenderPassPool(const DxvkDevice* device)\n"
+        "  : m_vkd(device->vkd()) {\n"
+        "    m_hasStoreOpNone = device->extensions().qcomRenderPassStoreOps\n"
+        "                    || device->extensions().extLoadStoreOpNone;\n"
+        "    if (m_hasStoreOpNone)\n"
+        "      Logger::info(\"hp: TBDR read-only depth VK_ATTACHMENT_STORE_OP_NONE enabled\");\n"
+        "  }")
+replace("src/dxvk/dxvk_renderpass.cpp",
+        "      std::tuple(m_vkd, fmt));",
+        "      std::tuple(m_vkd, fmt, m_hasStoreOpNone));")
+replace("src/dxvk/dxvk_renderpass.cpp",
+        "    if (ops.barrier.srcStages & (\n"
+        "          VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |\n"
+        "          VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT |\n"
+        "          VK_PIPELINE_STAGE_ALL_COMMANDS_BIT)) {\n"
+        "      subpassDeps[subpassDepCount++] = { 0, 0,\n"
+        "        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,\n"
+        "        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,\n"
+        "        VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,\n"
+        "        VK_ACCESS_SHADER_READ_BIT,\n"
+        "        VK_DEPENDENCY_BY_REGION_BIT };\n"
+        "    }\n\n"
+        "    if (ops.barrier.srcStages && ops.barrier.dstStages) {\n"
+        "      subpassDeps[subpassDepCount++] = {\n"
+        "        0, VK_SUBPASS_EXTERNAL,\n"
+        "        ops.barrier.srcStages,\n"
+        "        ops.barrier.dstStages,\n"
+        "        ops.barrier.srcAccess,\n"
+        "        ops.barrier.dstAccess, 0 };\n"
+        "    }",
+        "    static int rpOpt = -1;\n"
+        "    if (rpOpt < 0) {\n"
+        "      const char* e = getenv(\"HP_DXVK_RP_OPT\");\n"
+        "#ifdef __ANDROID__\n"
+        "      rpOpt = (e && *e) ? atoi(e) : 2;\n"
+        "#else\n"
+        "      rpOpt = (e && *e) ? atoi(e) : 0;\n"
+        "#endif\n"
+        "    }\n"
+        "    if (rpOpt < 1 && (ops.barrier.srcStages & (\n"
+        "          VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |\n"
+        "          VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT |\n"
+        "          VK_PIPELINE_STAGE_ALL_COMMANDS_BIT))) {\n"
+        "      subpassDeps[subpassDepCount++] = { 0, 0,\n"
+        "        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,\n"
+        "        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,\n"
+        "        VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,\n"
+        "        VK_ACCESS_SHADER_READ_BIT,\n"
+        "        VK_DEPENDENCY_BY_REGION_BIT };\n"
+        "    }\n\n"
+        "    if (ops.barrier.srcStages && ops.barrier.dstStages) {\n"
+        "      VkPipelineStageFlags srcS = ops.barrier.srcStages;\n"
+        "      VkPipelineStageFlags dstS = ops.barrier.dstStages;\n"
+        "      if (rpOpt >= 2 && renderStages) {\n"
+        "        if (srcS == VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT) srcS = renderStages;\n"
+        "        if (dstS == VK_PIPELINE_STAGE_ALL_COMMANDS_BIT)\n"
+        "          dstS = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT\n"
+        "               | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT\n"
+        "               | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT\n"
+        "               | VK_PIPELINE_STAGE_TRANSFER_BIT;\n"
+        "      }\n"
+        "      subpassDeps[subpassDepCount++] = {\n"
+        "        0, VK_SUBPASS_EXTERNAL,\n"
+        "        srcS, dstS,\n"
+        "        ops.barrier.srcAccess,\n"
+        "        ops.barrier.dstAccess, 0 };\n"
+        "    }")
+
+# 5) TBDR Full-Screen Opaque Overwrite LOAD_OP_DONT_CARE (HP_DXVK_TBDR_OPT, default 1 on Android)
+#    When the first draw of a fresh render pass is a bufferless SV_VertexID full-screen pass
+#    (Draw(3,1) / Draw(4,1) with 0 vertex bindings, depth/stencil tests OFF, FS has no discard,
+#    full-RT viewport & scissor), any non-blended color target whose channels are fully written
+#    by FS cannot preserve prior pixels -> upgrade LOAD_OP_LOAD to LOAD_OP_DONT_CARE (skip GMEM load).
+replace("src/dxvk/dxvk_shader.h",
+        "    ExportsViewportIndexLayerFromVertexStage,\n  };",
+        "    ExportsViewportIndexLayerFromVertexStage,\n    HasDiscard,\n  };")
+replace("src/dxvk/dxvk_shader.cpp",
+        "      if (ins.opCode() == spv::OpCapability) {\n",
+        "      if (ins.opCode() == spv::OpKill || ins.opCode() == spv::OpDemoteToHelperInvocationEXT)\n"
+        "        m_flags.set(DxvkShaderFlag::HasDiscard);\n\n"
+        "      if (ins.opCode() == spv::OpCapability) {\n")
+replace("src/dxvk/dxvk_context.cpp",
+        "  void DxvkContext::draw(\n"
+        "          uint32_t vertexCount,\n"
+        "          uint32_t instanceCount,\n"
+        "          uint32_t firstVertex,\n"
+        "          uint32_t firstInstance) {\n"
+        "    if (this->commitGraphicsState<false, false>()) {\n",
+        "  void DxvkContext::draw(\n"
+        "          uint32_t vertexCount,\n"
+        "          uint32_t instanceCount,\n"
+        "          uint32_t firstVertex,\n"
+        "          uint32_t firstInstance) {\n"
+        "    m_hpFsOpaqueHint = !m_flags.test(DxvkContextFlag::GpRenderPassBound)\n"
+        "                    && !m_flags.test(DxvkContextFlag::GpRenderPassSuspended)\n"
+        "                    && instanceCount == 1 && (vertexCount == 3 || vertexCount == 4);\n"
+        "    bool hpOk = this->commitGraphicsState<false, false>();\n"
+        "    m_hpFsOpaqueHint = false;\n"
+        "    if (hpOk) {\n")
+replace("src/dxvk/dxvk_context.cpp",
+        "    if (!m_flags.test(DxvkContextFlag::GpRenderPassBound))\n"
+        "      this->startRenderPass();\n",
+        "    if (!m_flags.test(DxvkContextFlag::GpRenderPassBound)) {\n"
+        "      if (m_hpFsOpaqueHint && m_state.om.framebuffer != nullptr) {\n"
+        "        static int tbdrLoad = -1;\n"
+        "        if (tbdrLoad < 0) {\n"
+        "          const char* e = getenv(\"HP_DXVK_TBDR_OPT\");\n"
+        "#ifdef __ANDROID__\n"
+        "          tbdrLoad = (e && *e) ? atoi(e) : 1;\n"
+        "#else\n"
+        "          tbdrLoad = (e && *e) ? atoi(e) : 0;\n"
+        "#endif\n"
+        "        }\n"
+        "        if (tbdrLoad > 0\n"
+        "         && m_state.gp.state.il.bindingCount() == 0\n"
+        "         && m_state.gp.shaders.fs != nullptr\n"
+        "         && !m_state.gp.shaders.fs->flags().test(DxvkShaderFlag::HasDiscard)\n"
+        "         && !m_state.gp.state.ds.enableDepthTest()\n"
+        "         && !m_state.gp.state.ds.enableStencilTest()\n"
+        "         && m_state.gp.state.rs.viewportCount() >= 1) {\n"
+        "          const DxvkFramebufferSize fbSz = m_state.om.framebuffer->size();\n"
+        "          const VkViewport& vp = m_state.vp.viewports[0];\n"
+        "          const VkRect2D& sc = m_state.vp.scissorRects[0];\n"
+        "          float vpH = vp.height < 0.0f ? -vp.height : vp.height;\n"
+        "          float vpY = vp.height < 0.0f ? (vp.y + vp.height) : vp.y;\n"
+        "          bool fullVp = vp.x <= 0.5f && vpY <= 0.5f\n"
+        "                     && (vp.x + vp.width) >= float(fbSz.width) - 0.5f\n"
+        "                     && (vpY + vpH) >= float(fbSz.height) - 0.5f\n"
+        "                     && sc.offset.x <= 0 && sc.offset.y <= 0\n"
+        "                     && (sc.offset.x + int32_t(sc.extent.width)) >= int32_t(fbSz.width)\n"
+        "                     && (sc.offset.y + int32_t(sc.extent.height)) >= int32_t(fbSz.height);\n"
+        "          if (fullVp) {\n"
+        "            uint32_t outSlots = m_state.gp.shaders.fs->interfaceSlots().outputSlots;\n"
+        "            for (uint32_t ci = 0; ci < MaxNumRenderTargets; ci++) {\n"
+        "              const DxvkAttachment& att = m_state.om.framebuffer->getColorTarget(ci);\n"
+        "              if (att.view == nullptr) continue;\n"
+        "              if (m_state.om.renderPassOps.colorOps[ci].loadOp != VK_ATTACHMENT_LOAD_OP_LOAD) continue;\n"
+        "              if (att.view->imageInfo().type == VK_IMAGE_TYPE_3D || att.view->info().numLayers != 1) continue;\n"
+        "              if (m_state.gp.state.omBlend[ci].blendEnable()) continue;\n"
+        "              if (!(outSlots & (1u << ci))) continue;\n"
+        "              if ((m_state.gp.state.omBlend[ci].colorWriteMask() & 0xFu) != 0xFu) continue;\n"
+        "              m_state.om.renderPassOps.colorOps[ci].loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;\n"
+        "              m_rtLayouts.color[ci] = VK_IMAGE_LAYOUT_UNDEFINED;\n"
+        "              if (m_profFrame) m_profOptLc++;\n"
+        "            }\n"
+        "          }\n"
+        "        }\n"
+        "      }\n"
+        "      this->startRenderPass();\n"
+        "    }\n")
+
+# 6) HP_GPU_PROF=1 hardware Vulkan vkCmdWriteTimestamp + per-frame DXVK counter profiler
+replace("src/dxvk/dxvk_context.h",
+        "    /** tm: end the render pass, full memory barrier (render-pass split without a submission) */\n"
+        "    void tmFullBarrier();\n",
+        "    /** tm: end the render pass, full memory barrier (render-pass split without a submission) */\n"
+        "    void tmFullBarrier();\n\n"
+        "    void hpProfEndFrame();\n")
+replace("src/dxvk/dxvk_context.h",
+        "    std::array<DxvkComputePipeline*,   256> m_cpLookupCache = { };\n",
+        "    std::array<DxvkComputePipeline*,   256> m_cpLookupCache = { };\n\n"
+        "    struct HpProfEntry {\n"
+        "      char kind; uint32_t qStart, qEnd, w, h, aux, draws; uint8_t loadC, loadD;\n"
+        "      std::string shader;\n"
+        "    };\n"
+        "    VkQueryPool m_profPool = VK_NULL_HANDLE;\n"
+        "    uint64_t m_profFrame = 0;\n"
+        "    bool m_profSnap = false;\n"
+        "    bool m_profResetDone = false;\n"
+        "    uint32_t m_profNextQ = 0;\n"
+        "    uint32_t m_profSubmits = 0, m_profRps = 0, m_profLoadC = 0, m_profLoadD = 0, m_profOptLc = 0, m_profSpills = 0, m_profDraws = 0, m_profCs = 0, m_profReadback = 0;\n"
+        "    bool m_hpFsOpaqueHint = false;\n"
+        "    int32_t m_profOpenRp = -1;\n"
+        "    uint64_t m_profRpStartDraws = 0;\n"
+        "    std::vector<HpProfEntry> m_profEntries;\n")
+replace("src/d3d11/d3d11_context_imm.h",
+        "    void TmBarrier();\n",
+        "    void TmBarrier();\n"
+        "    void HpProfEndFrame();\n")
+replace("src/d3d11/d3d11_context_imm.cpp",
+        "  void D3D11ImmediateContext::TmBarrier() {\n"
+        "    D3D10DeviceLock lock = LockContext();\n"
+        "    EmitCs([] (DxvkContext* ctx) { ctx->tmFullBarrier(); });\n"
+        "  }\n",
+        "  void D3D11ImmediateContext::TmBarrier() {\n"
+        "    D3D10DeviceLock lock = LockContext();\n"
+        "    EmitCs([] (DxvkContext* ctx) { ctx->tmFullBarrier(); });\n"
+        "  }\n\n"
+        "  void D3D11ImmediateContext::HpProfEndFrame() {\n"
+        "    static int on = -1;\n"
+        "    if (on < 0) { const char* e = getenv(\"HP_GPU_PROF\"); on = (e && atoi(e) != 0) ? 1 : 0; }\n"
+        "    if (!on) return;\n"
+        "    D3D10DeviceLock lock = LockContext();\n"
+        "    EmitCs([] (DxvkContext* ctx) { ctx->hpProfEndFrame(); });\n"
+        "  }\n")
+replace("src/d3d11/d3d11_swapchain.cpp",
+        "    // Flush pending rendering commands before\n"
+        "    auto immediateContext = static_cast<D3D11ImmediateContext*>(deviceContext.ptr());\n"
+        "    immediateContext->Flush();\n",
+        "    // Flush pending rendering commands before\n"
+        "    auto immediateContext = static_cast<D3D11ImmediateContext*>(deviceContext.ptr());\n"
+        "    immediateContext->HpProfEndFrame();\n"
+        "    immediateContext->Flush();\n")
+replace("src/dxvk/dxvk_context.cpp",
+        "  DxvkContext::~DxvkContext() {\n    \n  }",
+        "  DxvkContext::~DxvkContext() {\n"
+        "    if (m_profPool) m_device->vkd()->vkDestroyQueryPool(m_device->vkd()->device(), m_profPool, nullptr);\n  }")
+replace("src/dxvk/dxvk_context.cpp",
+        "  void DxvkContext::flushCommandList() {\n"
+        "    m_device->submitCommandList(",
+        "  void DxvkContext::flushCommandList() {\n"
+        "    if (m_profFrame) m_profSubmits++;\n"
+        "    m_device->submitCommandList(")
+replace("src/dxvk/dxvk_context.cpp",
+        "  void DxvkContext::tmFullBarrier() {",
+        "  void DxvkContext::hpProfEndFrame() {\n"
+        "    static constexpr uint32_t kProfMaxQ = 2048;\n"
+        "    if (!m_profPool) {\n"
+        "      VkQueryPoolCreateInfo qi = { VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO };\n"
+        "      qi.queryType = VK_QUERY_TYPE_TIMESTAMP;\n"
+        "      qi.queryCount = kProfMaxQ;\n"
+        "      m_device->vkd()->vkCreateQueryPool(m_device->vkd()->device(), &qi, nullptr, &m_profPool);\n"
+        "    }\n"
+        "    m_profFrame++;\n"
+        "    if (m_profSnap && m_profPool) {\n"
+        "      this->flushCommandList();\n"
+        "      m_device->waitForIdle();\n"
+        "      uint32_t nq = m_profNextQ;\n"
+        "      std::vector<uint64_t> ts(nq, 0);\n"
+        "      double periodMs = double(m_device->adapter()->deviceProperties().limits.timestampPeriod) * 1e-6;\n"
+        "      if (nq > 0 && m_device->vkd()->vkGetQueryPoolResults(m_device->vkd()->device(), m_profPool, 0, nq,\n"
+        "            nq * sizeof(uint64_t), ts.data(), sizeof(uint64_t), VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT) == VK_SUCCESS) {\n"
+        "        struct Row { double ms; HpProfEntry e; };\n"
+        "        std::vector<Row> rows;\n"
+        "        double sumGfx = 0, sumCs = 0;\n"
+        "        uint64_t minT = ~0ull, maxT = 0;\n"
+        "        for (auto& e : m_profEntries) {\n"
+        "          if (e.qEnd < nq && e.qStart < nq && ts[e.qEnd] >= ts[e.qStart]) {\n"
+        "            if (ts[e.qStart] < minT) minT = ts[e.qStart];\n"
+        "            if (ts[e.qEnd] > maxT) maxT = ts[e.qEnd];\n"
+        "            double ms = double(ts[e.qEnd] - ts[e.qStart]) * periodMs;\n"
+        "            if (e.kind == 'G') sumGfx += ms; else sumCs += ms;\n"
+        "            rows.push_back({ ms, e });\n"
+        "          }\n"
+        "        }\n"
+        "        double spanMs = (maxT >= minT && minT != ~0ull) ? double(maxT - minT) * periodMs : 0.0;\n"
+        "        Logger::warn(str::format(\"[gpuprof] f=\", m_profFrame, \" submits=\", m_profSubmits, \" rps=\", m_profRps,\n"
+        "          \" (loadC=\", m_profLoadC, \" optLc=\", m_profOptLc, \" loadD=\", m_profLoadD, \") spills=\", m_profSpills,\n"
+        "          \" draws=\", m_profDraws, \" cs=\", m_profCs, \" rtb=\", m_profReadback,\n"
+        "          \" | span=\", int(spanMs * 100) / 100.0, \"ms gfx=\", int(sumGfx * 100) / 100.0,\n"
+        "          \"ms cs=\", int(sumCs * 100) / 100.0, \"ms entries=\", rows.size()));\n"
+        "        std::sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) { return a.ms > b.ms; });\n"
+        "        for (size_t i = 0; i < rows.size() && i < 25; i++) {\n"
+        "          const auto& r = rows[i];\n"
+        "          if (r.e.kind == 'G')\n"
+        "            Logger::warn(str::format(\"[gpuprof] #\", i + 1, \" GFX \", int(r.ms * 1000) / 1000.0, \"ms \",\n"
+        "              r.e.w, \"x\", r.e.h, \" rt=\", r.e.aux, \" drw=\", r.e.draws,\n"
+        "              \" lc=\", int(r.e.loadC), \" ld=\", int(r.e.loadD), \" \", r.e.shader));\n"
+        "          else\n"
+        "            Logger::warn(str::format(\"[gpuprof] #\", i + 1, \" CS  \", int(r.ms * 1000) / 1000.0, \"ms \",\n"
+        "              r.e.w, \"x\", r.e.h, \"x\", r.e.aux, \" spv=\", r.e.draws, \"B \", r.e.shader));\n"
+        "        }\n"
+        "      }\n"
+        "      m_profSnap = false;\n"
+        "    }\n"
+        "    m_profSubmits = m_profRps = m_profLoadC = m_profLoadD = m_profOptLc = m_profSpills = m_profDraws = m_profCs = m_profReadback = 0;\n"
+        "    m_profEntries.clear();\n"
+        "    m_profNextQ = 0;\n"
+        "    m_profOpenRp = -1;\n"
+        "    if (m_profPool && (m_profFrame % 300 == 250)) {\n"
+        "      m_profSnap = true;\n"
+        "      m_profResetDone = false;\n"
+        "    }\n"
+        "  }\n\n"
+        "  void DxvkContext::tmFullBarrier() {")
+replace("src/dxvk/dxvk_context.cpp",
+        "    m_cmd->cmdBeginRenderPass(&info,\n"
+        "      VK_SUBPASS_CONTENTS_INLINE);\n",
+        "    if (m_profFrame) {\n"
+        "      m_profRps++;\n"
+        "      uint8_t lc = 0, ld = 0;\n"
+        "      uint32_t nc = 0;\n"
+        "      for (uint32_t ci = 0; ci < MaxNumRenderTargets; ci++) {\n"
+        "        if (framebuffer->getColorTarget(ci).view != nullptr) {\n"
+        "          nc++;\n"
+        "          if (ops.colorOps[ci].loadOp == VK_ATTACHMENT_LOAD_OP_LOAD) lc = 1;\n"
+        "        }\n"
+        "      }\n"
+        "      if (framebuffer->getDepthTarget().view != nullptr && ops.depthOps.loadOpD == VK_ATTACHMENT_LOAD_OP_LOAD) ld = 1;\n"
+        "      if (lc) m_profLoadC++;\n"
+        "      if (ld) m_profLoadD++;\n"
+        "      if (m_profSnap && m_profPool && m_profNextQ + 2 <= 2048) {\n"
+        "        if (!m_profResetDone) { m_cmd->cmdResetQueryPool(m_profPool, 0, 2048); m_profResetDone = true; }\n"
+        "        uint32_t qs = m_profNextQ++;\n"
+        "        m_cmd->cmdWriteTimestamp(VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, m_profPool, qs);\n"
+        "        m_profOpenRp = int32_t(m_profEntries.size());\n"
+        "        m_profRpStartDraws = m_cmd->statCounters().getCtr(DxvkStatCounter::CmdDrawCalls);\n"
+        "        m_profEntries.push_back({ 'G', qs, 2048, fbSize.width, fbSize.height, nc, 0, lc, ld, std::string() });\n"
+        "      }\n"
+        "    }\n"
+        "    m_cmd->cmdBeginRenderPass(&info,\n"
+        "      VK_SUBPASS_CONTENTS_INLINE);\n")
+replace("src/dxvk/dxvk_context.cpp",
+        "  void DxvkContext::renderPassUnbindFramebuffer() {\n"
+        "    m_cmd->cmdEndRenderPass();\n"
+        "  }",
+        "  void DxvkContext::renderPassUnbindFramebuffer() {\n"
+        "    m_cmd->cmdEndRenderPass();\n"
+        "    if (m_profOpenRp >= 0) {\n"
+        "      auto& e = m_profEntries[m_profOpenRp];\n"
+        "      uint64_t dc = m_cmd->statCounters().getCtr(DxvkStatCounter::CmdDrawCalls);\n"
+        "      e.draws = uint32_t(dc >= m_profRpStartDraws ? dc - m_profRpStartDraws : 0);\n"
+        "      m_profDraws += e.draws;\n"
+        "      if (m_state.gp.shaders.fs != nullptr) e.shader = m_state.gp.shaders.fs->debugName();\n"
+        "      if (m_profNextQ < 2048) {\n"
+        "        e.qEnd = m_profNextQ++;\n"
+        "        m_cmd->cmdWriteTimestamp(VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, m_profPool, e.qEnd);\n"
+        "      }\n"
+        "      m_profOpenRp = -1;\n"
+        "    }\n"
+        "  }")
+replace("src/dxvk/dxvk_context.cpp",
+        "  void DxvkContext::spillRenderPass(bool suspend) {\n"
+        "    if (m_flags.test(DxvkContextFlag::GpRenderPassBound)) {\n",
+        "  void DxvkContext::spillRenderPass(bool suspend) {\n"
+        "    if (m_flags.test(DxvkContextFlag::GpRenderPassBound)) {\n"
+        "      if (m_profFrame && suspend) m_profSpills++;\n")
+replace("src/dxvk/dxvk_context.cpp",
+        "      m_cmd->cmdDispatch(x, y, z);\n",
+        "      uint32_t hpQs = 2048;\n"
+        "      if (m_profFrame) {\n"
+        "        m_profCs++;\n"
+        "        if (m_profSnap && m_profPool && m_profNextQ + 2 <= 2048) {\n"
+        "          if (!m_profResetDone) { m_cmd->cmdResetQueryPool(m_profPool, 0, 2048); m_profResetDone = true; }\n"
+        "          hpQs = m_profNextQ++;\n"
+        "          m_cmd->cmdWriteTimestamp(VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, m_profPool, hpQs);\n"
+        "        }\n"
+        "      }\n"
+        "      m_cmd->cmdDispatch(x, y, z);\n"
+        "      if (hpQs < 2048) {\n"
+        "        uint32_t hpQe = m_profNextQ++;\n"
+        "        m_cmd->cmdWriteTimestamp(VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, m_profPool, hpQe);\n"
+        "        const auto& cs = m_state.cp.shaders.cs;\n"
+        "        m_profEntries.push_back({ 'C', hpQs, hpQe, x, y, z, cs != nullptr ? uint32_t(cs->spirvBytes()) : 0u, 0, 0, cs != nullptr ? cs->debugName() : std::string() });\n"
+        "      }\n")
+replace("src/dxvk/dxvk_context.cpp",
+        "      m_cmd->cmdDispatchIndirect(\n"
+        "        bufferSlice.handle,\n"
+        "        bufferSlice.offset);\n",
+        "      uint32_t hpQs = 2048;\n"
+        "      if (m_profFrame) {\n"
+        "        m_profCs++;\n"
+        "        if (m_profSnap && m_profPool && m_profNextQ + 2 <= 2048) {\n"
+        "          if (!m_profResetDone) { m_cmd->cmdResetQueryPool(m_profPool, 0, 2048); m_profResetDone = true; }\n"
+        "          hpQs = m_profNextQ++;\n"
+        "          m_cmd->cmdWriteTimestamp(VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, m_profPool, hpQs);\n"
+        "        }\n"
+        "      }\n"
+        "      m_cmd->cmdDispatchIndirect(\n"
+        "        bufferSlice.handle,\n"
+        "        bufferSlice.offset);\n"
+        "      if (hpQs < 2048) {\n"
+        "        uint32_t hpQe = m_profNextQ++;\n"
+        "        m_cmd->cmdWriteTimestamp(VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, m_profPool, hpQe);\n"
+        "        const auto& cs = m_state.cp.shaders.cs;\n"
+        "        m_profEntries.push_back({ 'C', hpQs, hpQe, 0, 0, 0, cs != nullptr ? uint32_t(cs->spirvBytes()) : 0u, 0, 0, cs != nullptr ? cs->debugName() : std::string() });\n"
+        "      }\n")
+replace("src/dxvk/dxvk_context.cpp",
+        "  void DxvkContext::emitRenderTargetReadbackBarrier() {\n"
+        "    if (m_flags.test(DxvkContextFlag::GpRenderPassBound)) {\n",
+        "  void DxvkContext::emitRenderTargetReadbackBarrier() {\n"
+        "    if (m_flags.test(DxvkContextFlag::GpRenderPassBound)) {\n"
+        "      if (m_profFrame) m_profReadback++;\n")
 
 (args.output / "version.h").write_text('#define DXVK_VERSION "native-1.9.2b-re2-android"\n')
 (args.output / "PINNED_REVISION").write_text(PIN + "\n")

@@ -678,8 +678,8 @@ int w64_load(const char *gamedir)
         v = 0; memcpy(g_peb + 0x11C, &v, 4);
         uint16_t b = 19045; memcpy(g_peb + 0x120, &b, 2);
         v = 2; memcpy(g_peb + 0x124, &v, 4);            /* OSPlatformId */
-        v = 8;
-        { const char *e = getenv("W64_NCPU"); if (e && atoi(e) > 0) v = (uint32_t)atoi(e); }
+        extern int w64_reported_cpus(void);
+        v = (uint32_t)w64_reported_cpus();
         memcpy(g_peb + 0xB8, &v, 4);             /* NumberOfProcessors */
     }
     ht_build();

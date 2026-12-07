@@ -456,59 +456,126 @@ static void VirtualQuery_(CPU *c)                       /* MEMORY_BASIC_INFORMAT
 }
 
 /* ------------------------------------------------------------------ critical sections */
-/* CRITICAL_SECTION (40 bytes): DebugInfo slot holds the host mutex,
- * RecursionCount (+0x8 LockCount is left alone, +0xC RecursionCount),
- * OwningThread (+0x10) mirrored for code that peeks. */
+/* Lock-free 3-state atomic + Linux futex recursive CRITICAL_SECTION (Ulrich Drepper protocol:
+ * 0 = unlocked, 1 = locked uncontended, 2 = locked with waiters). Uncontended Enter/Leave costs
+ * 1 atomic op with zero pthread_mutex_lock overhead, plus a short 64-yield spin on contention.
+ * CRITICAL_SECTION (40 bytes): DebugInfo slot holds cs_lock_t*, RecursionCount (+0xC) and
+ * OwningThread (+0x10) mirrored for guest code that peeks. */
+typedef struct {
+    _Atomic uint32_t state;
+    _Atomic uint64_t owner;
+    uint32_t rec;
+} cs_lock_t;
 static pthread_mutex_t g_cs_init_mu = PTHREAD_MUTEX_INITIALIZER;
-static pthread_mutex_t *cs_mutex(uint64_t cs)
+static cs_lock_t *cs_lock_of(uint64_t cs)
 {
-    pthread_mutex_t *m = (pthread_mutex_t *)(uintptr_t)rd64(cs);
-    if (m && (uint64_t)(uintptr_t)m != ~0ull) return m;
+    cs_lock_t *m = (cs_lock_t *)(uintptr_t)__atomic_load_n((uint64_t *)(uintptr_t)cs, __ATOMIC_ACQUIRE);
+    if (__builtin_expect(m != NULL && (uint64_t)(uintptr_t)m != ~0ull, 1)) return m;
     pthread_mutex_lock(&g_cs_init_mu);
-    m = (pthread_mutex_t *)(uintptr_t)rd64(cs);
+    m = (cs_lock_t *)(uintptr_t)rd64(cs);
     if (!m || (uint64_t)(uintptr_t)m == ~0ull) {
-        m = malloc(sizeof *m);
-        pthread_mutexattr_t a;
-        pthread_mutexattr_init(&a);
-        pthread_mutexattr_settype(&a, PTHREAD_MUTEX_RECURSIVE);
-        pthread_mutex_init(m, &a);
-        wr64(cs, (uint64_t)(uintptr_t)m);
+        m = calloc(1, sizeof *m);
+        __atomic_store_n((uint64_t *)(uintptr_t)cs, (uint64_t)(uintptr_t)m, __ATOMIC_RELEASE);
     }
     pthread_mutex_unlock(&g_cs_init_mu);
     return m;
 }
-static void InitializeCriticalSection_(CPU *c) { memset(AP(0), 0, 40); cs_mutex(A(0)); RETV(); }
-static void InitializeCriticalSectionAndSpinCount_(CPU *c) { memset(AP(0), 0, 40); cs_mutex(A(0)); RET(1); }
-static void InitializeCriticalSectionEx_(CPU *c) { memset(AP(0), 0, 40); cs_mutex(A(0)); RET(1); }
+static inline void cs_enter(cs_lock_t *m, uint64_t me)
+{
+    if (__builtin_expect(atomic_load_explicit(&m->owner, memory_order_relaxed) == me, 0)) {
+        m->rec++;
+        return;
+    }
+    uint32_t zero = 0;
+    if (__builtin_expect(atomic_compare_exchange_strong_explicit(
+            &m->state, &zero, 1, memory_order_acquire, memory_order_relaxed), 1)) {
+        atomic_store_explicit(&m->owner, me, memory_order_relaxed);
+        m->rec = 1;
+        return;
+    }
+    for (int spin = 0; spin < 64; spin++) {
+        if (atomic_load_explicit(&m->state, memory_order_relaxed) == 0) {
+            zero = 0;
+            if (atomic_compare_exchange_weak_explicit(
+                    &m->state, &zero, 1, memory_order_acquire, memory_order_relaxed)) {
+                atomic_store_explicit(&m->owner, me, memory_order_relaxed);
+                m->rec = 1;
+                return;
+            }
+        }
+#if defined(__aarch64__)
+        __asm__ __volatile__("yield" ::: "memory");
+#endif
+    }
+    uint32_t prev = atomic_exchange_explicit(&m->state, 2, memory_order_acquire);
+    while (prev != 0) {
+        syscall(SYS_futex, (uint32_t *)&m->state, FUTEX_WAIT_PRIVATE, 2, NULL, NULL, 0);
+        prev = atomic_exchange_explicit(&m->state, 2, memory_order_acquire);
+    }
+    atomic_store_explicit(&m->owner, me, memory_order_relaxed);
+    m->rec = 1;
+}
+static inline int cs_tryenter(cs_lock_t *m, uint64_t me)
+{
+    if (atomic_load_explicit(&m->owner, memory_order_relaxed) == me) {
+        m->rec++;
+        return 1;
+    }
+    uint32_t zero = 0;
+    if (atomic_compare_exchange_strong_explicit(
+            &m->state, &zero, 1, memory_order_acquire, memory_order_relaxed)) {
+        atomic_store_explicit(&m->owner, me, memory_order_relaxed);
+        m->rec = 1;
+        return 1;
+    }
+    return 0;
+}
+static inline void cs_leave(cs_lock_t *m)
+{
+    if (__builtin_expect(m->rec > 1, 0)) {
+        m->rec--;
+        return;
+    }
+    m->rec = 0;
+    atomic_store_explicit(&m->owner, 0, memory_order_relaxed);
+    if (__builtin_expect(atomic_exchange_explicit(&m->state, 0, memory_order_release) == 2, 0))
+        syscall(SYS_futex, (uint32_t *)&m->state, FUTEX_WAKE_PRIVATE, 1, NULL, NULL, 0);
+}
+static void InitializeCriticalSection_(CPU *c) { memset(AP(0), 0, 40); cs_lock_of(A(0)); RETV(); }
+static void InitializeCriticalSectionAndSpinCount_(CPU *c) { memset(AP(0), 0, 40); cs_lock_of(A(0)); RET(1); }
+static void InitializeCriticalSectionEx_(CPU *c) { memset(AP(0), 0, 40); cs_lock_of(A(0)); RET(1); }
 static void EnterCriticalSection_(CPU *c)
 {
-    uint64_t cs = A(0);
-    pthread_mutex_lock(cs_mutex(cs));
-    wr32(cs + 0xC, rd32(cs + 0xC) + 1);
-    wr64(cs + 0x10, w64_thread_id());
+    uint64_t cs = A(0), me = w64_thread_id();
+    cs_lock_t *m = cs_lock_of(cs);
+    cs_enter(m, me);
+    wr32(cs + 0xC, m->rec);
+    wr64(cs + 0x10, me);
     RETV();
 }
 static void TryEnterCriticalSection_(CPU *c)
 {
-    uint64_t cs = A(0);
-    if (pthread_mutex_trylock(cs_mutex(cs))) RET(0);
-    wr32(cs + 0xC, rd32(cs + 0xC) + 1);
-    wr64(cs + 0x10, w64_thread_id());
+    uint64_t cs = A(0), me = w64_thread_id();
+    cs_lock_t *m = cs_lock_of(cs);
+    if (!cs_tryenter(m, me)) RET(0);
+    wr32(cs + 0xC, m->rec);
+    wr64(cs + 0x10, me);
     RET(1);
 }
 static void LeaveCriticalSection_(CPU *c)
 {
     uint64_t cs = A(0);
-    uint32_t r = rd32(cs + 0xC);
-    if (r) wr32(cs + 0xC, r - 1);
+    cs_lock_t *m = cs_lock_of(cs);
+    uint32_t r = m->rec;
+    wr32(cs + 0xC, r > 0 ? r - 1 : 0);
     if (r <= 1) wr64(cs + 0x10, 0);
-    pthread_mutex_unlock(cs_mutex(cs));
+    cs_leave(m);
     RETV();
 }
 static void DeleteCriticalSection_(CPU *c)
 {
-    pthread_mutex_t *m = (pthread_mutex_t *)(uintptr_t)rd64(A(0));
-    if (m && (uint64_t)(uintptr_t)m != ~0ull) { pthread_mutex_destroy(m); free(m); }
+    cs_lock_t *m = (cs_lock_t *)(uintptr_t)rd64(A(0));
+    if (m && (uint64_t)(uintptr_t)m != ~0ull) free(m);
     wr64(A(0), 0);
     RETV();
 }
@@ -724,17 +791,20 @@ static void SleepConditionVariableCS_(CPU *c)
     cond_t *cv = cond_of(A(0));
     uint64_t cs = A(1);
     uint32_t ms = AU(2);
-    pthread_mutex_t *m = cs_mutex(cs);
-    uint32_t rec = rd32(cs + 0xC); uint64_t owner = rd64(cs + 0x10);
+    cs_lock_t *m = cs_lock_of(cs);
+    uint64_t me = w64_thread_id();
+    uint32_t rec = m->rec ? m->rec : 1;
     pthread_mutex_lock(&cv->m);
     uint64_t seq = cv->seq;
     wr32(cs + 0xC, 0); wr64(cs + 0x10, 0);
-    for (uint32_t i = 0; i < (rec ? rec : 1); i++) pthread_mutex_unlock(m);
+    m->rec = 1;
+    cs_leave(m);
     int to = 0;
     while (cv->seq == seq && !to) to = timed_wait(&cv->cv, &cv->m, ms) == ETIMEDOUT;
     pthread_mutex_unlock(&cv->m);
-    for (uint32_t i = 0; i < (rec ? rec : 1); i++) pthread_mutex_lock(m);
-    wr32(cs + 0xC, rec ? rec : 1); wr64(cs + 0x10, owner);
+    cs_enter(m, me);
+    m->rec = rec;
+    wr32(cs + 0xC, rec); wr64(cs + 0x10, me);
     if (to) { w64_set_last_error(1460 /* ERROR_TIMEOUT */); RET(0); }
     RET(1);
 }
@@ -785,7 +855,8 @@ static void InitOnceComplete_(CPU *c)
 /* ------------------------------------------------------------------ waitable objects */
 typedef struct {
     int kind;                    /* H_EVENT, H_MUTEX, H_SEM, H_THREAD */
-    int manual, signaled;        /* event */
+    int manual;                  /* event manual-reset flag */
+    _Atomic int32_t signaled;    /* event state (lock-free atomic + futex) */
     int32_t max;                 /* semaphore max */
     uint64_t owner; int rec;     /* mutex */
     int exited; uint32_t code;   /* thread */
@@ -948,6 +1019,66 @@ static inline uint32_t sem_wait_fast(wobj_t *x, uint32_t ms)
     }
 }
 
+static inline int event_try_take(wobj_t *o)
+{
+    if (o->manual) return atomic_load_explicit(&o->signaled, memory_order_acquire) != 0;
+    int32_t one = 1;
+    return atomic_compare_exchange_strong_explicit(&o->signaled, &one, 0,
+                                                   memory_order_acq_rel, memory_order_acquire);
+}
+static inline void event_set_fast(wobj_t *o)
+{
+    atomic_store_explicit(&o->signaled, 1, memory_order_release);
+    atomic_thread_fence(memory_order_seq_cst);
+    if (__builtin_expect(atomic_load_explicit(&o->waiters, memory_order_relaxed) != 0, 0))
+        syscall(SYS_futex, (int32_t *)&o->signaled, FUTEX_WAKE_PRIVATE, o->manual ? INT32_MAX : 1, NULL, NULL, 0);
+    if (__builtin_expect(atomic_load_explicit(&o->multi_waiters, memory_order_relaxed) != 0, 0)) {
+        pthread_mutex_lock(&g_multi_mu);
+        pthread_cond_broadcast(&g_wcv);
+        pthread_mutex_unlock(&g_multi_mu);
+    }
+}
+static inline void event_reset_fast(wobj_t *o)
+{
+    atomic_store_explicit(&o->signaled, 0, memory_order_release);
+}
+static inline uint32_t event_wait_fast(wobj_t *x, uint32_t ms)
+{
+    int max_spin = (atomic_load_explicit(&x->waiters, memory_order_relaxed) == 0) ? 256 : 32;
+    for (int spin = 0; ; spin++) {
+        if (event_try_take(x)) return WAIT_OBJECT_0;
+        if (ms == 0) return WAIT_TIMEOUT;
+        if (spin < max_spin) {
+#if defined(__aarch64__)
+            __asm__ __volatile__("yield" ::: "memory");
+#endif
+            continue;
+        }
+        break;
+    }
+    uint64_t deadline = (ms == INFINITE_) ? 0 : (w64_now_ns() + (uint64_t)ms * 1000000ull);
+    atomic_fetch_add_explicit(&x->waiters, 1, memory_order_seq_cst);
+    for (;;) {
+        if (event_try_take(x)) {
+            atomic_fetch_sub_explicit(&x->waiters, 1, memory_order_relaxed);
+            return WAIT_OBJECT_0;
+        }
+        struct timespec ts, *tsp = NULL;
+        if (ms != INFINITE_) {
+            uint64_t now = w64_now_ns();
+            if (now >= deadline) {
+                atomic_fetch_sub_explicit(&x->waiters, 1, memory_order_relaxed);
+                return WAIT_TIMEOUT;
+            }
+            uint64_t rem = deadline - now;
+            ts.tv_sec = (time_t)(rem / 1000000000ull);
+            ts.tv_nsec = (long)(rem % 1000000000ull);
+            tsp = &ts;
+        }
+        syscall(SYS_futex, (int32_t *)&x->signaled, FUTEX_WAIT_PRIVATE, 0, tsp, NULL, 0);
+    }
+}
+
 static wobj_t *wobj(uint64_t h)
 {
     int t = w64_handle_type(h);
@@ -958,35 +1089,36 @@ static wobj_t *wobj(uint64_t h)
 static void CreateEventW_(CPU *c)
 {
     wobj_t *o = wobj_alloc(H_EVENT);
-    o->manual = AI(1) != 0; o->signaled = AI(2) != 0;
+    o->manual = AI(1) != 0;
+    atomic_store_explicit(&o->signaled, AI(2) != 0 ? 1 : 0, memory_order_relaxed);
     RET(w64_handle_new(H_EVENT, o));
 }
 static void CreateEventExW_(CPU *c)     /* (sa, name, flags, access): 1 = manual reset, 2 = initially set */
 {
     wobj_t *o = wobj_alloc(H_EVENT);
-    o->manual = (AU(2) & 1) != 0; o->signaled = (AU(2) & 2) != 0;
+    o->manual = (AU(2) & 1) != 0;
+    atomic_store_explicit(&o->signaled, (AU(2) & 2) != 0 ? 1 : 0, memory_order_relaxed);
     RET(w64_handle_new(H_EVENT, o));
 }
 static void SetEvent_(CPU *c)
 {
     wobj_t *o = wobj(A(0));
     if (!o) RET(0);
-    pthread_mutex_lock(&o->mu);
-    o->signaled = 1;
-    wobj_wake_unlock(o, 1, o->manual);
+    event_set_fast(o);
     RET(1);
 }
 static void ResetEvent_(CPU *c)
 {
     wobj_t *o = wobj(A(0));
     if (!o) RET(0);
-    pthread_mutex_lock(&o->mu); o->signaled = 0; pthread_mutex_unlock(&o->mu);
+    event_reset_fast(o);
     RET(1);
 }
 static void WSACreateEvent_k32_(CPU *c)
 {
     wobj_t *o = wobj_alloc(H_EVENT);
-    o->manual = 1; o->signaled = 0;
+    o->manual = 1;
+    atomic_store_explicit(&o->signaled, 0, memory_order_relaxed);
     RET(w64_handle_new(H_EVENT, o));
 }
 static void WSACloseEvent_k32_(CPU *c) { w64_handle_close(A(0)); RET(1); }
@@ -1058,15 +1190,15 @@ void w64_sem_release(uint64_t h)
     wobj_t *o = wobj(h);
     if (!o) return;
     if (o->kind == H_SEM) { sem_post_fast(o, 1); return; }
+    if (o->kind == H_EVENT) { event_set_fast(o); return; }
     pthread_mutex_lock(&o->mu);
-    if (o->kind == H_EVENT) o->signaled = 1;
-    wobj_wake_unlock(o, 1, o->kind == H_EVENT && o->manual);
+    wobj_wake_unlock(o, 1, 0);
 }
 
 static int w_ready(wobj_t *o, uint64_t me)
 {
     switch (o->kind) {
-    case H_EVENT: return o->signaled;
+    case H_EVENT: return atomic_load_explicit(&o->signaled, memory_order_acquire) != 0;
     case H_SEM: return atomic_load_explicit(&o->count, memory_order_acquire) > 0;
     case H_MUTEX: return !o->rec || o->owner == me;
     case H_THREAD: return o->exited;
@@ -1076,7 +1208,7 @@ static int w_ready(wobj_t *o, uint64_t me)
 static int w_try_take(wobj_t *o, uint64_t me)
 {
     switch (o->kind) {
-    case H_EVENT: if (!o->signaled) return 0; if (!o->manual) o->signaled = 0; return 1;
+    case H_EVENT: return event_try_take(o);
     case H_SEM: {
         int32_t v = atomic_load_explicit(&o->count, memory_order_acquire);
         while (v > 0) {
@@ -1104,8 +1236,9 @@ uint32_t w64_wait_objs(int n, const uint64_t *hs, int all, uint32_t ms)
             return WAIT_FAILED;
         }
     }
-    /* Fast lock-free atomic + futex path for single-semaphore WaitForSingleObject */
+    /* Fast lock-free atomic + futex paths for single-semaphore / single-event WaitForSingleObject */
     if (n == 1 && o[0]->kind == H_SEM) return sem_wait_fast(o[0], ms);
+    if (n == 1 && o[0]->kind == H_EVENT) return event_wait_fast(o[0], ms);
     uint64_t me = w64_thread_id();
     /* Per-object mutex + condvar for WaitForSingleObject (n == 1): zero global lock contention! */
     if (n == 1) {
@@ -1152,8 +1285,10 @@ uint32_t w64_wait_objs(int n, const uint64_t *hs, int all, uint32_t ms)
                 int taken = 0;
                 for (int i = 0; i < n; i++) {
                     if (!w_try_take(o[i], me)) {
-                        for (int j = 0; j < taken; j++)
+                        for (int j = 0; j < taken; j++) {
                             if (o[j]->kind == H_SEM) sem_post_fast(o[j], 1);
+                            else if (o[j]->kind == H_EVENT && !o[j]->manual) event_set_fast(o[j]);
+                        }
                         ok = 0;
                         break;
                     }
@@ -1624,11 +1759,12 @@ static void SignalObjectAndWait_(CPU *c)                  /* (signal, wait, ms, 
     if (o) {
         if (o->kind == H_SEM) {
             sem_post_fast(o, 1);
+        } else if (o->kind == H_EVENT) {
+            event_set_fast(o);
         } else {
             pthread_mutex_lock(&o->mu);
-            if (o->kind == H_EVENT) o->signaled = 1;
-            else if (o->kind == H_MUTEX && o->rec > 0 && --o->rec == 0) o->owner = 0;
-            wobj_wake_unlock(o, 1, o->kind == H_EVENT && o->manual);
+            if (o->kind == H_MUTEX && o->rec > 0 && --o->rec == 0) o->owner = 0;
+            wobj_wake_unlock(o, 1, 0);
         }
     }
     uint64_t h = A(1);
@@ -1691,9 +1827,7 @@ static void *wtimer_dispatch_main(void *arg)
             for (int k = 0; k < nfire; k++) {
                 wobj_t *o = wobj(fire[k]);
                 if (!o) { wtimer_disarm_handle(fire[k]); continue; }
-                pthread_mutex_lock(&o->mu);
-                o->signaled = 1;
-                wobj_wake_unlock(o, 1, o->manual);
+                event_set_fast(o);
             }
             pthread_mutex_lock(&g_wtim_mu);
             continue;
@@ -1747,7 +1881,7 @@ static void SetWaitableTimer_(CPU *c)
     wobj_t *o = wobj(h);
     if (!o) RET(0);
     int64_t due = (int64_t)rd64(A(1));
-    pthread_mutex_lock(&o->mu); o->signaled = 0; pthread_mutex_unlock(&o->mu);
+    event_reset_fast(o);
     uint64_t now = w64_now_ns(), target;
     if (due < 0) target = now + (uint64_t)(-due) * 100ull;
     else {

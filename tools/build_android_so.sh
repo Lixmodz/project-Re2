@@ -4,9 +4,12 @@
 set -e
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 SDK=${ANDROID_SDK:-/sdk}
-NDK=$SDK/ndk/27.3.13750724
-CMAKE=$SDK/cmake/3.31.6/bin/cmake
-NINJA=$SDK/cmake/3.31.6/bin/ninja
+NDK=${ANDROID_NDK:-$SDK/ndk/27.3.13750724}
+[ -d "$NDK" ] || NDK=$(ls -d "$SDK"/ndk/27.* 2>/dev/null | head -n1)
+CMAKE=${CMAKE:-$SDK/cmake/3.31.6/bin/cmake}
+[ -x "$CMAKE" ] || CMAKE=$(command -v cmake)
+NINJA=${NINJA:-$SDK/cmake/3.31.6/bin/ninja}
+[ -x "$NINJA" ] || NINJA=$(command -v ninja)
 BD=$ROOT/build/android-lazy
 mkdir -p "$BD"
 $CMAKE -S "$ROOT/android/native" -B "$BD" -G Ninja -DCMAKE_MAKE_PROGRAM="$NINJA" \

@@ -51,11 +51,10 @@ static void concrt_cq_ctor_(CPU *c)
     RET(self);
 }
 
-static void concrt_cq_finish_clear_(CPU *c)
+static void concrt_cq_clear_impl(CPU *c, uint64_t self)
 {
-    uint64_t self = A(0);
     cq_rep_t *rep = cq_get_rep(self);
-    if (!rep) RETV();
+    if (!rep) return;
     for (;;) {
         pthread_mutex_lock(&rep->mu);
         cq_node_t *n = rep->head;
@@ -71,6 +70,11 @@ static void concrt_cq_finish_clear_(CPU *c)
             w64_call(c, assign_destroy, 4, self, 0, (uint64_t)(uintptr_t)n->page, 0);
         free(n);
     }
+}
+
+static void concrt_cq_finish_clear_(CPU *c)
+{
+    concrt_cq_clear_impl(c, A(0));
     RETV();
 }
 
@@ -79,7 +83,7 @@ static void concrt_cq_dtor_(CPU *c)
     uint64_t self = A(0);
     cq_rep_t *rep = cq_get_rep(self);
     if (rep) {
-        concrt_cq_finish_clear_(c);
+        concrt_cq_clear_impl(c, self);
         pthread_mutex_destroy(&rep->mu);
         free(rep);
         wr64(self + 0x08, 0);
@@ -948,6 +952,8 @@ static const w64_export_t re2_compat_exports[] = {
     /* amd_ags_x64.dll */
     R("amd_ags_x64.dll", "agsInitialize", ags_Initialize_),
     R("amd_ags_x64.dll", "agsDeInitialize", ags_DeInitialize_),
+    R("amd_ags_x64.dll", "agsInit", ags_Initialize_),
+    R("amd_ags_x64.dll", "agsDeInit", ags_DeInitialize_),
     R("amd_ags_x64.dll", "agsSetDisplayMode", ags_Fail_),
     R("amd_ags_x64.dll", "agsDriverExtensionsDX11_CreateDevice", ags_Fail_),
     R("amd_ags_x64.dll", "agsDriverExtensionsDX11_DestroyDevice", ags_Fail_),
@@ -976,6 +982,10 @@ static const w64_export_t re2_compat_exports[] = {
     R("USER32.dll", "SendInput", u32_SendInput_),
     R("USER32.dll", "SetPropW", ret_one_),
     R("USER32.dll", "GetPropW", ret_zero_),
+    R("USER32.dll", "GetLastActivePopup", u32_SetActiveWindow_),
+    R("dbghelp.dll", "ImageDirectoryEntryToData", ret_zero_),
+    R("dbghelp.dll", "SymInitializeW", ret_zero_),
+    R("dbghelp.dll", "SymCleanup", ret_one_),
 
     /* DINPUT8 / IMM32 / MFPlat / MFReadWrite / WINHTTP / CRYPT32 / PROPSYS */
     R("DINPUT8.dll", "DirectInput8Create", dinput8_Create_),

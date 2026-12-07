@@ -523,6 +523,12 @@ extern "C" int hp_native_classify(void* self, uint64_t fn) {
         { vidx(&ID3D11DeviceContext1::ClearView), NK_REG8 },
     };
     if ((k = probe<ID3D11DeviceContext1>(self, fn, ctx_fast, (int)(sizeof ctx_fast / sizeof ctx_fast[0])))) return k;
+    /* IUnknown methods (QueryInterface, AddRef, Release) on any D3D11/DXGI COM object: <=3 args */
+    void** vt = *reinterpret_cast<void***>(self);
+    if (vt && (reinterpret_cast<uint64_t>(vt[0]) == fn ||
+               reinterpret_cast<uint64_t>(vt[1]) == fn ||
+               reinterpret_cast<uint64_t>(vt[2]) == fn))
+        return NK_REG4;
     return NK_GENERIC;
 }
 
@@ -648,9 +654,9 @@ extern "C" int32_t hp_native_present(int kind, void* self, uint64_t fn, uint32_t
             float pr = (float)(pt1 - pt0) / 1000.0f;
             int bi = dt < 20 ? 0 : dt < 30 ? 1 : dt < 45 ? 2 : dt < 80 ? 3 : dt < 150 ? 4 : 5;
             bkt[bi]++;
-            if (dt >= 45.0f) {
+            if (dt >= 55.0f) {
                 static int spk = 0;
-                if (spk++ < 120)
+                if (spk++ < 200)
                     w64_log("[spike] f%lu dt=%.1fms pres=%.1fms sync=%u | gp=%u(%.1fms) cp=%u(%.1fms) susp=%u(%.1fms)",
                             n, dt, pr, sync, gp_n, gp_us / 1000.0, cp_n, cp_us / 1000.0, sp_n, sp_us / 1000.0);
             }

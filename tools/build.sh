@@ -6,10 +6,13 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 
 SDK=${ANDROID_SDK:-/sdk}
-[ -d "$SDK/ndk/27.3.13750724" ] || { echo "ANDROID_SDK ($SDK) has no ndk/27.3.13750724"; exit 1; }
+NDK=${ANDROID_NDK:-$SDK/ndk/27.3.13750724}
+[ -d "$NDK" ] || NDK=$(ls -d "$SDK"/ndk/27.* 2>/dev/null | head -n1)
+[ -d "$NDK" ] || { echo "ANDROID_SDK ($SDK) has no NDK 27.x"; exit 1; }
+export ANDROID_NDK="$NDK"
 BT="$SDK/build-tools/35.0.0"
-NM="$SDK/ndk/27.3.13750724/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm"
-READELF="$SDK/ndk/27.3.13750724/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+NM="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm"
+READELF="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
 
 echo "== 1/7 third-party sources"
 sh tools/fetch_deps.sh

@@ -192,13 +192,34 @@ static uint8_t g_msvcp_cerr_sb[0x80];
 static uint64_t g_msvcp_cerr_sb_vtbl[16];
 static uint64_t g_msvcp_cerr_ios_vtbl[8];
 static int g_msvcp_cerr_inited;
-static uint64_t g_msvcp_id_codecvt_c = 1, g_msvcp_id_codecvt_w = 2, g_msvcp_id_ctype_c = 3;
+static uint64_t g_msvcp_id_codecvt_c = 1, g_msvcp_id_codecvt_w = 2, g_msvcp_id_ctype_c = 3, g_msvcp_id_ctype_w = 4;
+static int64_t g_msvcp_badoff = -1;
 static uint64_t g_msvcp_raise_handler = 0;
 static uint64_t g_msvcp_locimp[16];
 static uint64_t g_msvcp_facet[8];
+static uint64_t g_msvcp_facet_vtbl[16];
+static uint64_t g_msvcp_facetvec[64];
+static int g_msvcp_loc_inited;
+static void msvcp_ensure_loc(void)
+{
+    if (g_msvcp_loc_inited) return;
+    g_msvcp_loc_inited = 1;
+    uint64_t fn_retv = w64_hostfn("facet::noop", u_retv_);
+    uint64_t fn_ret0 = w64_hostfn("facet::ret0", u_ret0_);
+    for (int i = 0; i < 16; i++) g_msvcp_facet_vtbl[i] = fn_ret0;
+    g_msvcp_facet_vtbl[0] = fn_retv; /* dtor */
+    g_msvcp_facet_vtbl[1] = fn_retv; /* _Incref */
+    g_msvcp_facet_vtbl[2] = fn_ret0; /* _Decref */
+    g_msvcp_facet[0] = (uint64_t)(uintptr_t)g_msvcp_facet_vtbl;
+    for (int i = 0; i < 64; i++) g_msvcp_facetvec[i] = (uint64_t)(uintptr_t)g_msvcp_facet;
+    g_msvcp_locimp[0] = (uint64_t)(uintptr_t)g_msvcp_facet_vtbl;
+    g_msvcp_locimp[2] = (uint64_t)(uintptr_t)g_msvcp_facetvec; /* +0x10 _Facetvec */
+    g_msvcp_locimp[3] = 64;                                    /* +0x18 _Facetcount */
+}
 
 static void sb_init_obj(uint64_t s);
 static void ios_init_obj(uint64_t ios, uint64_t sb);
+static uint64_t stream_get_ios(uint64_t self);
 static void msvcp_init_cerr(void)
 {
     if (g_msvcp_cerr_inited) return;
@@ -233,6 +254,8 @@ uint64_t w64_data_import(const char *dll, const char *name)
     if (!strcmp(name, "?id@?$codecvt@DDU_Mbstatet@@@std@@2V0locale@2@A")) return (uint64_t)(uintptr_t)&g_msvcp_id_codecvt_c;
     if (!strcmp(name, "?id@?$codecvt@_WDU_Mbstatet@@@std@@2V0locale@2@A")) return (uint64_t)(uintptr_t)&g_msvcp_id_codecvt_w;
     if (!strcmp(name, "?id@?$ctype@D@std@@2V0locale@2@A")) return (uint64_t)(uintptr_t)&g_msvcp_id_ctype_c;
+    if (!strcmp(name, "?id@?$ctype@_W@std@@2V0locale@2@A")) return (uint64_t)(uintptr_t)&g_msvcp_id_ctype_w;
+    if (!strcmp(name, "?_BADOFF@std@@3_JB")) return (uint64_t)(uintptr_t)&g_msvcp_badoff;
     if (!strcmp(name, "?_Raise_handler@std@@3P6AXAEBVexception@stdext@@@ZEA")) return (uint64_t)(uintptr_t)&g_msvcp_raise_handler;
     return 0;
 }
@@ -240,7 +263,13 @@ uint64_t w64_data_import(const char *dll, const char *name)
 /* MSVCP140 iostream / streambuf / locale / manipulators (MSVC x64 ABI & sret-safe) */
 static void msvcp_ret_this_(CPU *c) { RET(A(0)); }
 static void msvcp_ret_sret_fpos_(CPU *c) { uint64_t sr = A(1); if (sr) memset((void *)(uintptr_t)sr, 0, 24); RET(sr); }
-static void msvcp_ret_sret_loc_(CPU *c) { uint64_t sr = A(1); if (sr) wr64(sr, (uint64_t)(uintptr_t)g_msvcp_locimp); RET(sr); }
+static void msvcp_ret_sret_loc_(CPU *c)
+{
+    msvcp_ensure_loc();
+    uint64_t sr = A(1), loc = (uint64_t)(uintptr_t)g_msvcp_locimp;
+    if (sr) { wr64(sr, loc); wr64(sr + 8, loc); }
+    RET(sr);
+}
 static void msvcp_smanip_prec_(CPU *c)
 {
     /* void _setprecision(ios_base& ios, streamsize n) */
@@ -258,9 +287,9 @@ static void msvcp_setprecision_(CPU *c)
 }
 static void msvcp_widen_(CPU *c) { RET(A(1) & 0xFFu); }
 static void msvcp_loc_id_op_(CPU *c) { uint64_t p = A(0); uint64_t v = p ? rd64(p) : 1; if (!v && p) { static uint64_t nxt = 10; v = ++nxt; wr64(p, v); } RET(v); }
-static void msvcp_getgloballoc_(CPU *c) { RET((uint64_t)(uintptr_t)g_msvcp_locimp); }
-static void msvcp_loc_init_(CPU *c) { RET((uint64_t)(uintptr_t)g_msvcp_locimp); }
-static void msvcp_getcat_(CPU *c) { if (A(0)) wr64(A(0), (uint64_t)(uintptr_t)g_msvcp_facet); RET(1); }
+static void msvcp_getgloballoc_(CPU *c) { msvcp_ensure_loc(); RET((uint64_t)(uintptr_t)g_msvcp_locimp); }
+static void msvcp_loc_init_(CPU *c) { msvcp_ensure_loc(); RET((uint64_t)(uintptr_t)g_msvcp_locimp); }
+static void msvcp_getcat_(CPU *c) { msvcp_ensure_loc(); if (A(0)) wr64(A(0), (uint64_t)(uintptr_t)g_msvcp_facet); RET(1); }
 static void msvcp_yarn_assign_(CPU *c)
 {
     uint64_t self = A(0), s = A(1);
@@ -346,6 +375,277 @@ static void sb_pninc_(CPU *c)
     wr64(pp, p + 1);
     wr32(pc, rd32(pc) - 1);
     RET(p);
+}
+static void sb_gbump_(CPU *c)
+{
+    uint64_t s = A(0); int32_t off = AI(1);
+    uint64_t gp = s ? rd64(s + 0x38) : 0, gc = s ? rd64(s + 0x50) : 0;
+    if (gp && gc) { wr64(gp, rd64(gp) + (int64_t)off); wr32(gc, (uint32_t)((int32_t)rd32(gc) - off)); }
+    RETV();
+}
+static void sb_pbump_(CPU *c)
+{
+    uint64_t s = A(0); int32_t off = AI(1);
+    uint64_t pp = s ? rd64(s + 0x40) : 0, pc = s ? rd64(s + 0x58) : 0;
+    if (pp && pc) { wr64(pp, rd64(pp) + (int64_t)off); wr32(pc, (uint32_t)((int32_t)rd32(pc) - off)); }
+    RETV();
+}
+/* Wide-char (wchar_t = uint16_t) basic_streambuf<_W>: same MSVC x64 struct layout, 2-byte stride, WEOF = 0xFFFF */
+static void sbw_egptr_(CPU *c) { uint64_t gp = rd64(A(0) + 0x38), gc = rd64(A(0) + 0x50); RET((gp && gc) ? rd64(gp) + (int64_t)(int32_t)rd32(gc) * 2 : 0); }
+static void sbw_epptr_(CPU *c) { uint64_t pp = rd64(A(0) + 0x40), pc = rd64(A(0) + 0x58); RET((pp && pc) ? rd64(pp) + (int64_t)(int32_t)rd32(pc) * 2 : 0); }
+static void sbw_setg_(CPU *c)
+{
+    uint64_t s = A(0), f = A(1), n = A(2), l = A(3);
+    if (s) {
+        if (!rd64(s + 0x18)) sb_init_obj(s);
+        wr64(rd64(s + 0x18), f);
+        wr64(rd64(s + 0x38), n);
+        wr32(rd64(s + 0x50), (uint32_t)(int32_t)(((int64_t)(l - n)) / 2));
+    }
+    RETV();
+}
+static void sbw_setp2_(CPU *c)
+{
+    uint64_t s = A(0), f = A(1), l = A(2);
+    if (s) {
+        if (!rd64(s + 0x20)) sb_init_obj(s);
+        wr64(rd64(s + 0x20), f);
+        wr64(rd64(s + 0x40), f);
+        wr32(rd64(s + 0x58), (uint32_t)(int32_t)(((int64_t)(l - f)) / 2));
+    }
+    RETV();
+}
+static void sbw_setp3_(CPU *c)
+{
+    uint64_t s = A(0), f = A(1), n = A(2), l = A(3);
+    if (s) {
+        if (!rd64(s + 0x20)) sb_init_obj(s);
+        wr64(rd64(s + 0x20), f);
+        wr64(rd64(s + 0x40), n);
+        wr32(rd64(s + 0x58), (uint32_t)(int32_t)(((int64_t)(l - n)) / 2));
+    }
+    RETV();
+}
+static void sbw_gbump_(CPU *c)
+{
+    uint64_t s = A(0); int32_t off = AI(1);
+    uint64_t gp = s ? rd64(s + 0x38) : 0, gc = s ? rd64(s + 0x50) : 0;
+    if (gp && gc) { wr64(gp, rd64(gp) + (int64_t)off * 2); wr32(gc, (uint32_t)((int32_t)rd32(gc) - off)); }
+    RETV();
+}
+static void sbw_pbump_(CPU *c)
+{
+    uint64_t s = A(0); int32_t off = AI(1);
+    uint64_t pp = s ? rd64(s + 0x40) : 0, pc = s ? rd64(s + 0x58) : 0;
+    if (pp && pc) { wr64(pp, rd64(pp) + (int64_t)off * 2); wr32(pc, (uint32_t)((int32_t)rd32(pc) - off)); }
+    RETV();
+}
+static void sbw_pninc_(CPU *c)
+{
+    uint64_t s = A(0), pp = rd64(s + 0x40), pc = rd64(s + 0x58);
+    if (!pp || !pc) RET(0);
+    uint64_t p = rd64(pp);
+    wr64(pp, p + 2);
+    wr32(pc, rd32(pc) - 1);
+    RET(p);
+}
+static uint16_t sbw_putc_impl(CPU *c, uint64_t s, uint16_t ch)
+{
+    if (!s) return 0xFFFFu;
+    uint64_t pp = rd64(s + 0x40), pc = rd64(s + 0x58);
+    if (pp && pc && (int32_t)rd32(pc) > 0) {
+        uint64_t p = rd64(pp);
+        if (p) {
+            wr16(p, ch);
+            wr64(pp, p + 2);
+            wr32(pc, rd32(pc) - 1);
+            return ch;
+        }
+    }
+    uint64_t vt = rd64(s);
+    if (vt > 0x10000) {
+        uint64_t ovf = rd64(vt + 3 * 8);
+        if (ovf > 0x10000 && !W64_IS_SENTINEL(ovf))
+            return (uint16_t)w64_call(c, ovf, 2, s, (uint64_t)ch);
+    }
+    return 0xFFFFu;
+}
+static void sbw_sputc_(CPU *c) { RET(sbw_putc_impl(c, A(0), (uint16_t)A(1))); }
+static void sbw_sputn_(CPU *c)
+{
+    uint64_t s = A(0); const uint16_t *src = (const uint16_t *)AP(1); int64_t cnt = (int64_t)A(2);
+    if (!s || !src || cnt <= 0) RET(0);
+    int64_t written = 0;
+    while (written < cnt) {
+        uint64_t pp = rd64(s + 0x40), pc = rd64(s + 0x58);
+        int32_t avail = (pp && pc) ? (int32_t)rd32(pc) : 0;
+        if (avail > 0 && rd64(pp)) {
+            int64_t rem = cnt - written;
+            int64_t n = rem < avail ? rem : avail;
+            uint64_t p = rd64(pp);
+            memcpy((void *)(uintptr_t)p, src + written, (size_t)n * 2);
+            wr64(pp, p + (uint64_t)n * 2);
+            wr32(pc, (uint32_t)(avail - (int32_t)n));
+            written += n;
+        } else {
+            if (sbw_putc_impl(c, s, src[written]) == 0xFFFFu) break;
+            written++;
+        }
+    }
+    RET((uint64_t)written);
+}
+static void sbw_sgetc_(CPU *c)
+{
+    uint64_t s = A(0), gp = s ? rd64(s + 0x38) : 0, gc = s ? rd64(s + 0x50) : 0;
+    if (gp && gc && (int32_t)rd32(gc) > 0) RET(rd16(rd64(gp)));
+    uint64_t vt = s ? rd64(s) : 0;
+    if (vt > 0x10000) {
+        uint64_t unf = rd64(vt + 6 * 8);
+        if (unf > 0x10000 && !W64_IS_SENTINEL(unf)) RET((uint16_t)w64_call(c, unf, 1, s));
+    }
+    RET(0xFFFFu);
+}
+static void sbw_snextc_(CPU *c)
+{
+    uint64_t s = A(0), gp = s ? rd64(s + 0x38) : 0, gc = s ? rd64(s + 0x50) : 0;
+    if (gp && gc && (int32_t)rd32(gc) > 1) {
+        uint64_t p = rd64(gp) + 2;
+        wr64(gp, p);
+        wr32(gc, rd32(gc) - 1);
+        RET(rd16(p));
+    }
+    if (gp && gc && (int32_t)rd32(gc) == 1) {
+        wr64(gp, rd64(gp) + 2);
+        wr32(gc, 0);
+    }
+    RET(0xFFFFu);
+}
+static void sbw_xsgetn_(CPU *c)
+{
+    uint64_t s = A(0), dst = A(1); int64_t cnt = (int64_t)A(2);
+    uint64_t gp = s ? rd64(s + 0x38) : 0, gc = s ? rd64(s + 0x50) : 0;
+    if (gp && gc && cnt > 0 && dst) {
+        int32_t avail = (int32_t)rd32(gc);
+        int64_t n = cnt < avail ? cnt : avail;
+        if (n > 0) {
+            uint64_t p = rd64(gp);
+            memcpy((void *)(uintptr_t)dst, (const void *)(uintptr_t)p, (size_t)n * 2);
+            wr64(gp, p + (uint64_t)n * 2);
+            wr32(gc, (uint32_t)(avail - (int32_t)n));
+            RET((uint64_t)n);
+        }
+    }
+    RET(0);
+}
+static void u_ret_weof_(CPU *c) { RET(0xFFFFu); }
+static void ios_setstate_(CPU *c)
+{
+    uint64_t ios = A(0); uint32_t st = AU(1);
+    if (ios) wr32(ios + 0x10, rd32(ios + 0x10) | st);
+    RETV();
+}
+static void ios_clear_(CPU *c)
+{
+    uint64_t ios = A(0); uint32_t st = AU(1);
+    if (ios) wr32(ios + 0x10, st);
+    RETV();
+}
+static void ios_rdbuf_(CPU *c) { uint64_t ios = A(0); RET(ios ? rd64(ios + 0x48) : 0); }
+static void ios_tie_(CPU *c)   { uint64_t ios = A(0); RET(ios ? rd64(ios + 0x50) : 0); }
+static void ios_flags_(CPU *c) { uint64_t ios = A(0); RET(ios ? rd32(ios + 0x18) : 0); }
+static void ios_unsetf_(CPU *c) { uint64_t ios = A(0); if (ios) wr32(ios + 0x18, rd32(ios + 0x18) & ~AU(1)); RETV(); }
+static void ios_fail_(CPU *c)  { uint64_t ios = A(0); RET(ios ? ((rd32(ios + 0x10) & 6u) != 0) : 1); }
+static void ios_good_(CPU *c)  { uint64_t ios = A(0); RET(ios ? (rd32(ios + 0x10) == 0) : 0); }
+static void ios_bool_(CPU *c)  { uint64_t ios = A(0); RET(ios ? ((rd32(ios + 0x10) & 6u) == 0) : 0); }
+static void ios_prec_set_(CPU *c) { uint64_t ios = A(0), v = A(1); uint64_t old = ios ? rd64(ios + 0x20) : 6; if (ios) wr64(ios + 0x20, v); RET(old); }
+static void ios_width_get_(CPU *c) { uint64_t ios = A(0); RET(ios ? rd64(ios + 0x28) : 0); }
+static void ios_width_set_(CPU *c) { uint64_t ios = A(0), v = A(1); uint64_t old = ios ? rd64(ios + 0x28) : 0; if (ios) wr64(ios + 0x28, v); RET(old); }
+static int msvcp_ctype_match(uint16_t mask, uint32_t ch)
+{
+    uint16_t f = 0;
+    if (ch < 128) {
+        if (isupper((int)ch)) f |= 0x01;
+        if (islower((int)ch)) f |= 0x02;
+        if (isdigit((int)ch)) f |= 0x04;
+        if (isspace((int)ch)) f |= 0x08;
+        if (ispunct((int)ch)) f |= 0x10;
+        if (iscntrl((int)ch)) f |= 0x20;
+        if (ch == ' ' || ch == '\t') f |= 0x40;
+        if (isxdigit((int)ch)) f |= 0x80;
+        if (isalpha((int)ch)) f |= 0x0100;
+    }
+    return (f & mask) != 0;
+}
+static void ctype_is_c_(CPU *c) { RET(msvcp_ctype_match((uint16_t)A(1), (uint8_t)A(2))); }
+static void ctype_is_w_(CPU *c) { RET(msvcp_ctype_match((uint16_t)A(1), (uint16_t)A(2))); }
+static void istream_get_c_(CPU *c)
+{
+    uint64_t self = A(0), ios = stream_get_ios(self), sb = ios ? rd64(ios + 0x48) : 0;
+    uint64_t gp = sb ? rd64(sb + 0x38) : 0, gc = sb ? rd64(sb + 0x50) : 0;
+    if (gp && gc && (int32_t)rd32(gc) > 0) {
+        uint64_t p = rd64(gp); uint8_t ch = rd8(p);
+        wr64(gp, p + 1); wr32(gc, rd32(gc) - 1);
+        if (self) wr64(self + 8, 1);
+        RET(ch);
+    }
+    if (ios) wr32(ios + 0x10, rd32(ios + 0x10) | 3u); /* eofbit | failbit */
+    RET((uint32_t)-1);
+}
+static void wistream_get_(CPU *c)
+{
+    uint64_t self = A(0), ios = stream_get_ios(self), sb = ios ? rd64(ios + 0x48) : 0;
+    uint64_t gp = sb ? rd64(sb + 0x38) : 0, gc = sb ? rd64(sb + 0x50) : 0;
+    if (gp && gc && (int32_t)rd32(gc) > 0) {
+        uint64_t p = rd64(gp); uint16_t ch = rd16(p);
+        wr64(gp, p + 2); wr32(gc, rd32(gc) - 1);
+        if (self) wr64(self + 8, 1);
+        RET(ch);
+    }
+    if (ios) wr32(ios + 0x10, rd32(ios + 0x10) | 3u);
+    RET(0xFFFFu);
+}
+static int wistream_read_num(uint64_t self, char *buf, size_t cap)
+{
+    uint64_t ios = stream_get_ios(self), sb = ios ? rd64(ios + 0x48) : 0;
+    uint64_t gp = sb ? rd64(sb + 0x38) : 0, gc = sb ? rd64(sb + 0x50) : 0;
+    if (!gp || !gc) { if (ios) wr32(ios + 0x10, rd32(ios + 0x10) | 3u); return 0; }
+    uint64_t p = rd64(gp); int32_t avail = (int32_t)rd32(gc);
+    while (avail > 0 && rd16(p) < 128 && isspace((int)rd16(p))) { p += 2; avail--; }
+    size_t n = 0;
+    while (avail > 0 && n + 1 < cap) {
+        uint16_t ch = rd16(p);
+        if (ch < 128 && (isdigit((int)ch) || ch == '+' || ch == '-' || ch == '.' || ch == 'e' || ch == 'E')) {
+            buf[n++] = (char)ch; p += 2; avail--;
+        } else break;
+    }
+    buf[n] = 0;
+    wr64(gp, p); wr32(gc, (uint32_t)avail);
+    if (n == 0) { if (ios) wr32(ios + 0x10, rd32(ios + 0x10) | (avail <= 0 ? 3u : 2u)); return 0; }
+    if (avail <= 0 && ios) wr32(ios + 0x10, rd32(ios + 0x10) | 1u);
+    return 1;
+}
+static void wistream_ext_f32_(CPU *c)
+{
+    uint64_t self = A(0), out = A(1); char b[64];
+    if (wistream_read_num(self, b, sizeof b) && out) {
+        float v = strtof(b, NULL);
+        memcpy((void *)(uintptr_t)out, &v, 4);
+    }
+    RET(self);
+}
+static void wistream_ext_f64_(CPU *c)
+{
+    uint64_t self = A(0), out = A(1); char b[64];
+    if (wistream_read_num(self, b, sizeof b) && out) {
+        double v = strtod(b, NULL);
+        memcpy((void *)(uintptr_t)out, &v, 8);
+    }
+    RET(self);
+}
+static void wistream_ipfx_(CPU *c)
+{
+    uint64_t self = A(0), ios = stream_get_ios(self);
+    RET(ios && (rd32(ios + 0x10) & 6u) == 0);
 }
 static char g_cerr_line[512];
 static size_t g_cerr_len;
@@ -478,17 +778,26 @@ static uint64_t stream_get_ios(uint64_t self)
     if (off < 0 || off > 0x1000) return 0;
     return self + (uint64_t)off;
 }
+static int32_t g_msvcp_ostream_vbtable[4]  = { 0, 0x08, 0, 0 };
+static int32_t g_msvcp_istream_vbtable[4]  = { 0, 0x10, 0, 0 };
+static int32_t g_msvcp_iostream_vbtable[4] = { 0, 0x18, 0, 0 };
 static void ios_ctor_(CPU *c) { ios_init_obj(A(0), 0); RET(A(0)); }
 static void ostream_ctor_(CPU *c)
 {
+    /* basic_ostream(streambuf*, bool _Isstd, int __is_most_derived) */
     uint64_t self = A(0), sb = A(1);
+    int most_derived = AI(3);
+    if (self && most_derived) wr64(self, (uint64_t)(uintptr_t)g_msvcp_ostream_vbtable);
     uint64_t ios = stream_get_ios(self);
     if (ios) ios_init_obj(ios, sb);
     RET(self);
 }
 static void istream_ctor_(CPU *c)
 {
+    /* basic_istream(streambuf*, bool _Isstd, int __is_most_derived) */
     uint64_t self = A(0), sb = A(1);
+    int most_derived = AI(3);
+    if (self && most_derived) wr64(self, (uint64_t)(uintptr_t)g_msvcp_istream_vbtable);
     if (self) wr64(self + 8, 0); /* _Chcount = 0 */
     uint64_t ios = stream_get_ios(self);
     if (ios) ios_init_obj(ios, sb);
@@ -496,7 +805,10 @@ static void istream_ctor_(CPU *c)
 }
 static void iostream_ctor_(CPU *c)
 {
+    /* basic_iostream(streambuf*, int __is_most_derived) */
     uint64_t self = A(0), sb = A(1);
+    int most_derived = AI(2);
+    if (self && most_derived) wr64(self, (uint64_t)(uintptr_t)g_msvcp_iostream_vbtable);
     if (self) wr64(self + 8, 0);
     uint64_t ios = stream_get_ios(self);
     if (ios) ios_init_obj(ios, sb);
@@ -614,7 +926,7 @@ static void u_aligned_realloc_(CPU *c)
     void *oldp = AP(0);
     size_t sz = (size_t)A(1), align = (size_t)A(2);
     if (!oldp) { c->rcx = sz; c->rdx = align; u_aligned_malloc_(c); return; }
-    if (!sz) { u_aligned_free_(c); RET(0); }
+    if (!sz) { u_aligned_free_(c); c->rax = 0; return; }
     size_t oldsz = ((size_t *)oldp)[-2];
     CPU tmp = *c; tmp.rcx = sz; tmp.rdx = align;
     u_aligned_malloc_(&tmp);
@@ -1547,10 +1859,71 @@ static const w64_export_t ue5_compat_exports[] = {
     { "MSVCP140.dll", "??0?$basic_ios@DU?$char_traits@D@std@@@std@@IEAA@XZ", ios_ctor_ },
     { "MSVCP140.dll", "??1?$basic_ios@DU?$char_traits@D@std@@@std@@UEAA@XZ", u_retv_ },
     { "MSVCP140.dll", "?widen@?$basic_ios@DU?$char_traits@D@std@@@std@@QEBADD@Z", msvcp_widen_ },
-    { "MSVCP140.dll", "?setstate@?$basic_ios@DU?$char_traits@D@std@@@std@@QEAAXH_N@Z", u_retv_ },
-    { "MSVCP140.dll", "?clear@?$basic_ios@DU?$char_traits@D@std@@@std@@QEAAXH_N@Z", u_retv_ },
-    { "MSVCP140.dll", "??7ios_base@std@@QEBA_NXZ", u_ret0_ },
+    { "MSVCP140.dll", "?setstate@?$basic_ios@DU?$char_traits@D@std@@@std@@QEAAXH_N@Z", ios_setstate_ },
+    { "MSVCP140.dll", "?clear@?$basic_ios@DU?$char_traits@D@std@@@std@@QEAAXH_N@Z", ios_clear_ },
+    { "MSVCP140.dll", "??7ios_base@std@@QEBA_NXZ", ios_fail_ },
+    { "MSVCP140.dll", "??Bios_base@std@@QEBA_NXZ", ios_bool_ },
+    { "MSVCP140.dll", "?flags@ios_base@std@@QEBAHXZ", ios_flags_ },
+    { "MSVCP140.dll", "?unsetf@ios_base@std@@QEAAXH@Z", ios_unsetf_ },
+    { "MSVCP140.dll", "?fail@ios_base@std@@QEBA_NXZ", ios_fail_ },
+    { "MSVCP140.dll", "?good@ios_base@std@@QEBA_NXZ", ios_good_ },
+    { "MSVCP140.dll", "?precision@ios_base@std@@QEAA_J_J@Z", ios_prec_set_ },
+    { "MSVCP140.dll", "?width@ios_base@std@@QEBA_JXZ", ios_width_get_ },
+    { "MSVCP140.dll", "?width@ios_base@std@@QEAA_J_J@Z", ios_width_set_ },
     { "MSVCP140.dll", "?getloc@ios_base@std@@QEBA?AVlocale@2@XZ", msvcp_ret_sret_loc_ },
+    { "MSVCP140.dll", "?get@?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAHXZ", istream_get_c_ },
+    { "MSVCP140.dll", "?gbump@?$basic_streambuf@DU?$char_traits@D@std@@@std@@IEAAXH@Z", sb_gbump_ },
+    { "MSVCP140.dll", "?pbump@?$basic_streambuf@DU?$char_traits@D@std@@@std@@IEAAXH@Z", sb_pbump_ },
+    { "MSVCP140.dll", "?is@?$ctype@D@std@@QEBA_NFD@Z", ctype_is_c_ },
+    { "MSVCP140.dll", "?is@?$ctype@_W@std@@QEBA_NF_W@Z", ctype_is_w_ },
+    { "MSVCP140.dll", "?_Getcat@?$ctype@_W@std@@SA_KPEAPEBVfacet@locale@2@PEBV42@@Z", msvcp_getcat_ },
+    /* MSVCP140 wide-char (_W) iostream / streambuf (needed by 117M DX11 re2.exe build) */
+    { "MSVCP140.dll", "??0?$basic_ios@_WU?$char_traits@_W@std@@@std@@IEAA@XZ", ios_ctor_ },
+    { "MSVCP140.dll", "??1?$basic_ios@_WU?$char_traits@_W@std@@@std@@UEAA@XZ", u_retv_ },
+    { "MSVCP140.dll", "?setstate@?$basic_ios@_WU?$char_traits@_W@std@@@std@@QEAAXH_N@Z", ios_setstate_ },
+    { "MSVCP140.dll", "?rdbuf@?$basic_ios@_WU?$char_traits@_W@std@@@std@@QEBAPEAV?$basic_streambuf@_WU?$char_traits@_W@std@@@2@XZ", ios_rdbuf_ },
+    { "MSVCP140.dll", "?tie@?$basic_ios@_WU?$char_traits@_W@std@@@std@@QEBAPEAV?$basic_ostream@_WU?$char_traits@_W@std@@@2@XZ", ios_tie_ },
+    { "MSVCP140.dll", "??0?$basic_ostream@_WU?$char_traits@_W@std@@@std@@QEAA@PEAV?$basic_streambuf@_WU?$char_traits@_W@std@@@1@_N@Z", ostream_ctor_ },
+    { "MSVCP140.dll", "??1?$basic_ostream@_WU?$char_traits@_W@std@@@std@@UEAA@XZ", u_retv_ },
+    { "MSVCP140.dll", "?_Osfx@?$basic_ostream@_WU?$char_traits@_W@std@@@std@@QEAAXXZ", u_retv_ },
+    { "MSVCP140.dll", "?flush@?$basic_ostream@_WU?$char_traits@_W@std@@@std@@QEAAAEAV12@XZ", msvcp_ret_this_ },
+    { "MSVCP140.dll", "??0?$basic_istream@_WU?$char_traits@_W@std@@@std@@QEAA@PEAV?$basic_streambuf@_WU?$char_traits@_W@std@@@1@_N@Z", istream_ctor_ },
+    { "MSVCP140.dll", "??1?$basic_istream@_WU?$char_traits@_W@std@@@std@@UEAA@XZ", u_retv_ },
+    { "MSVCP140.dll", "??_D?$basic_istream@_WU?$char_traits@_W@std@@@std@@QEAAXXZ", u_retv_ },
+    { "MSVCP140.dll", "?_Ipfx@?$basic_istream@_WU?$char_traits@_W@std@@@std@@QEAA_N_N@Z", wistream_ipfx_ },
+    { "MSVCP140.dll", "?get@?$basic_istream@_WU?$char_traits@_W@std@@@std@@QEAAGXZ", wistream_get_ },
+    { "MSVCP140.dll", "??5?$basic_istream@_WU?$char_traits@_W@std@@@std@@QEAAAEAV01@AEAM@Z", wistream_ext_f32_ },
+    { "MSVCP140.dll", "??5?$basic_istream@_WU?$char_traits@_W@std@@@std@@QEAAAEAV01@AEAN@Z", wistream_ext_f64_ },
+    { "MSVCP140.dll", "??0?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@IEAA@XZ", sb_ctor_ },
+    { "MSVCP140.dll", "??1?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@UEAA@XZ", u_retv_ },
+    { "MSVCP140.dll", "?eback@?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@IEBAPEA_WXZ", sb_eback_ },
+    { "MSVCP140.dll", "?gptr@?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@IEBAPEA_WXZ", sb_gptr_ },
+    { "MSVCP140.dll", "?egptr@?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@IEBAPEA_WXZ", sbw_egptr_ },
+    { "MSVCP140.dll", "?pbase@?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@IEBAPEA_WXZ", sb_pbase_ },
+    { "MSVCP140.dll", "?pptr@?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@IEBAPEA_WXZ", sb_pptr_ },
+    { "MSVCP140.dll", "?epptr@?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@IEBAPEA_WXZ", sbw_epptr_ },
+    { "MSVCP140.dll", "?setg@?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@IEAAXPEA_W00@Z", sbw_setg_ },
+    { "MSVCP140.dll", "?setp@?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@IEAAXPEA_W0@Z", sbw_setp2_ },
+    { "MSVCP140.dll", "?setp@?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@IEAAXPEA_W00@Z", sbw_setp3_ },
+    { "MSVCP140.dll", "?gbump@?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@IEAAXH@Z", sbw_gbump_ },
+    { "MSVCP140.dll", "?pbump@?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@IEAAXH@Z", sbw_pbump_ },
+    { "MSVCP140.dll", "?_Pninc@?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@IEAAPEA_WXZ", sbw_pninc_ },
+    { "MSVCP140.dll", "?sputc@?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@QEAAG_W@Z", sbw_sputc_ },
+    { "MSVCP140.dll", "?sputn@?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@QEAA_JPEB_W_J@Z", sbw_sputn_ },
+    { "MSVCP140.dll", "?xsputn@?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@MEAA_JPEB_W_J@Z", sbw_sputn_ },
+    { "MSVCP140.dll", "?xsgetn@?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@MEAA_JPEA_W_J@Z", sbw_xsgetn_ },
+    { "MSVCP140.dll", "?sgetc@?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@QEAAGXZ", sbw_sgetc_ },
+    { "MSVCP140.dll", "?snextc@?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@QEAAGXZ", sbw_snextc_ },
+    { "MSVCP140.dll", "?showmanyc@?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@MEAA_JXZ", u_ret0_ },
+    { "MSVCP140.dll", "?imbue@?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@MEAAXAEBVlocale@2@@Z", u_retv_ },
+    { "MSVCP140.dll", "?sync@?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@MEAAHXZ", u_ret0_ },
+    { "MSVCP140.dll", "?setbuf@?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@MEAAPEAV12@PEA_W_J@Z", msvcp_ret_this_ },
+    { "MSVCP140.dll", "?uflow@?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@MEAAGXZ", u_ret_weof_ },
+    { "MSVCP140.dll", "?underflow@?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@MEAAGXZ", u_ret_weof_ },
+    { "MSVCP140.dll", "?overflow@?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@MEAAGG@Z", u_ret_weof_ },
+    { "MSVCP140.dll", "?pbackfail@?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@MEAAGG@Z", u_ret_weof_ },
+    { "MSVCP140.dll", "?_Lock@?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@UEAAXXZ", u_retv_ },
+    { "MSVCP140.dll", "?_Unlock@?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@UEAAXXZ", u_retv_ },
     { "MSVCP140.dll", "??0?$basic_ostream@DU?$char_traits@D@std@@@std@@QEAA@PEAV?$basic_streambuf@DU?$char_traits@D@std@@@1@_N@Z", ostream_ctor_ },
     { "MSVCP140.dll", "??1?$basic_ostream@DU?$char_traits@D@std@@@std@@UEAA@XZ", u_retv_ },
     { "MSVCP140.dll", "??_D?$basic_ostream@DU?$char_traits@D@std@@@std@@QEAAXXZ", u_retv_ },

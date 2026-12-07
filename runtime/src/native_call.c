@@ -63,15 +63,29 @@ int w64_native_image(uint64_t va) { if (!g_code_hi) range_init(); return va >= g
 #define KBITS 14
 static struct { uint64_t key; int kind; } g_kinds[1 << KBITS];
 static pthread_mutex_t g_kmu = PTHREAD_MUTEX_INITIALIZER;
-static __thread struct { uint64_t fn; int kind; } t_kcache[64];
-static int kind_of(CPU *c, uint64_t fn)
+/* Non-TLS tear-free 512-entry L1 direct-mapped cache: packs 48-bit code VA + 16-bit kind into
+ * a single atomic uint64_t (zero TLSDESC overhead, zero lock, zero torn reads across threads). */
+#define KFAST_N 512
+#define KFAST_VA_MASK 0x0000FFFFFFFFFFFFull
+static uint64_t g_kfast[KFAST_N];
+extern volatile int g_w64_prof_enabled;
+extern uint64_t g_w64_com_calls;
+
+static inline int kind_of(CPU *c, uint64_t fn)
 {
-    uint32_t ci = (uint32_t)((fn >> 4) ^ (fn >> 10)) & 63u;
-    if (__builtin_expect(t_kcache[ci].fn == fn, 1)) return t_kcache[ci].kind;
+    uint32_t ci = (uint32_t)((fn >> 4) ^ (fn >> 11)) & (KFAST_N - 1);
+    uint64_t ent = __atomic_load_n(&g_kfast[ci], __ATOMIC_RELAXED);
+    if (__builtin_expect((ent & KFAST_VA_MASK) == fn && ent != 0, 1))
+        return (int)(ent >> 48);
     uint32_t h = (uint32_t)((fn * 0x9E3779B97F4A7C15ull) >> (64 - KBITS));
     for (uint32_t k = 0; k < (1u << KBITS); k++, h = (h + 1) & ((1u << KBITS) - 1)) {
         uint64_t key = __atomic_load_n(&g_kinds[h].key, __ATOMIC_ACQUIRE);
-        if (key == fn) { int kd = g_kinds[h].kind; t_kcache[ci].fn = fn; t_kcache[ci].kind = kd; return kd; }
+        if (key == fn) {
+            int kd = g_kinds[h].kind;
+            if ((fn >> 48) == 0)
+                __atomic_store_n(&g_kfast[ci], fn | ((uint64_t)(uint32_t)kd << 48), __ATOMIC_RELAXED);
+            return kd;
+        }
         if (!key) break;
     }
     /* first call of this method: `this` is the object it is called on */
@@ -90,7 +104,8 @@ static int kind_of(CPU *c, uint64_t fn)
         }
     }
     pthread_mutex_unlock(&g_kmu);
-    t_kcache[ci].fn = fn; t_kcache[ci].kind = kind;
+    if ((fn >> 48) == 0)
+        __atomic_store_n(&g_kfast[ci], fn | ((uint64_t)(uint32_t)kind << 48), __ATOMIC_RELAXED);
     if (kind != NK_GENERIC && w64_trace) w64_log("[native] %#llx kind %d", (unsigned long long)fn, kind);
     return kind;
 }
@@ -106,24 +121,34 @@ int w64_native_call_fast_r(uint64_t *r, uint64_t fn)
 {
     if (__builtin_expect(!g_code_hi || fn < g_code_lo || fn >= g_code_hi, 0))
         return 0;
-    uint32_t ci = (uint32_t)((fn >> 4) ^ (fn >> 10)) & 63u;
+    uint32_t ci = (uint32_t)((fn >> 4) ^ (fn >> 11)) & (KFAST_N - 1);
+    uint64_t ent = __atomic_load_n(&g_kfast[ci], __ATOMIC_RELAXED);
     int kind = 0;
-    if (__builtin_expect(t_kcache[ci].fn == fn, 1)) {
-        kind = t_kcache[ci].kind;
+    if (__builtin_expect((ent & KFAST_VA_MASK) == fn && ent != 0, 1)) {
+        kind = (int)(ent >> 48);
     } else {
         uint32_t h = (uint32_t)((fn * 0x9E3779B97F4A7C15ull) >> (64 - KBITS));
         for (uint32_t k = 0; k < (1u << KBITS); k++, h = (h + 1) & ((1u << KBITS) - 1)) {
             uint64_t key = __atomic_load_n(&g_kinds[h].key, __ATOMIC_ACQUIRE);
-            if (key == fn) { kind = g_kinds[h].kind; t_kcache[ci].fn = fn; t_kcache[ci].kind = kind; break; }
+            if (key == fn) {
+                kind = g_kinds[h].kind;
+                if ((fn >> 48) == 0)
+                    __atomic_store_n(&g_kfast[ci], fn | ((uint64_t)(uint32_t)kind << 48), __ATOMIC_RELAXED);
+                break;
+            }
             if (!key) return 0; /* first call of this method: classify on full path */
         }
     }
     if (__builtin_expect(kind == NK_REG4, 1)) {
+        if (__builtin_expect(g_w64_prof_enabled, 0))
+            __atomic_fetch_add(&g_w64_com_calls, 1, __ATOMIC_RELAXED);
         r[0] = ((ncall4_t)(uintptr_t)fn)(r[1], r[2], r[8], r[9]);
         r[4] += 8;
         return 1;
     }
     if (__builtin_expect(kind == NK_REG8, 0)) {
+        if (__builtin_expect(g_w64_prof_enabled, 0))
+            __atomic_fetch_add(&g_w64_com_calls, 1, __ATOMIC_RELAXED);
         uint64_t sp = r[4];
         r[0] = ((ncall8_t)(uintptr_t)fn)(r[1], r[2], r[8], r[9],
                                          rd64(sp + 0x28), rd64(sp + 0x30), rd64(sp + 0x38), rd64(sp + 0x40));
@@ -135,6 +160,8 @@ int w64_native_call_fast_r(uint64_t *r, uint64_t fn)
 
 void w64_native_call(CPU *c, uint64_t fn)
 {
+    if (__builtin_expect(g_w64_prof_enabled, 0))
+        __atomic_fetch_add(&g_w64_com_calls, 1, __ATOMIC_RELAXED);
     int kind = kind_of(c, fn);
     if (__builtin_expect(kind == NK_REG4, 1)) {
         c->rax = ((ncall4_t)(uintptr_t)fn)(c->rcx, c->rdx, c->r8, c->r9);

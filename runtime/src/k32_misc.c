@@ -312,7 +312,9 @@ static void sysinfo(uint8_t *b)
     uint16_t arch = 9; memcpy(b, &arch, 2);
     uint32_t page = 4096; memcpy(b + 4, &page, 4);
     uint64_t lo = 0x10000, hi = 0x00007FFFFFFEFFFFull; memcpy(b + 8, &lo, 8); memcpy(b + 16, &hi, 8);
-    long n = sysconf(_SC_NPROCESSORS_ONLN); if (n < 1) n = 1; if (n > 32) n = 32;
+    long n = sysconf(_SC_NPROCESSORS_ONLN);
+    { const char *e = getenv("W64_NCPU"); if (e && atoi(e) > 0) n = atoi(e); }
+    if (n < 1) n = 1; if (n > 32) n = 32;
     uint64_t mask = (n >= 64) ? ~0ull : ((1ull << n) - 1); memcpy(b + 24, &mask, 8);
     uint32_t np = (uint32_t)n; memcpy(b + 32, &np, 4);
     uint32_t pt = 8664; memcpy(b + 36, &pt, 4);

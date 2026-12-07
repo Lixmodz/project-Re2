@@ -36,6 +36,16 @@
     <string name="touch_auto">Auto (bei Gamepad ausblenden)</string>
     <string name="touch_on">Immer an</string>
     <string name="touch_off">Aus</string>
+    <string name="opt_on">An</string>
+    <string name="opt_off">Aus</string>
+    <string name="setting_fps_hud">FPS-HUD: %1$s</string>
+    <string name="setting_turbo">Adreno-Turbo: %1$s</string>
+    <string name="setting_perf_log">Telemetrie-Log: %1$s</string>
+    <string name="setting_cpu_cores">CPU-Kerne: %1$s</string>
+    <string name="setting_shader_threads">Shader-Threads: %1$s</string>
+    <string name="setting_aspect">Seitenverhältnis: %1$s</string>
+    <string name="aspect_full">Vollbild</string>
+    <string name="aspect_16_9">16:9</string>
     <string name="status_data_found">Spieldaten gefunden (%1$s · %2$s).</string>
     <string name="status_source_internal">Interner Speicher</string>
     <string name="status_source_sdcard">SD-Karte</string>

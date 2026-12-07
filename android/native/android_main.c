@@ -7,12 +7,14 @@
 #include <SDL3/SDL.h>
 #include <android/log.h>
 #include <android/native_window.h>
+#include <dirent.h>
 #include <dlfcn.h>
 #include <jni.h>
 #include <pthread.h>
 #include <signal.h>
 #include <sys/stat.h>
 #include <sys/system_properties.h>
+#include <time.h>
 #include <ucontext.h>
 #include <unistd.h>
 
@@ -429,6 +431,49 @@ static void seed_re2_config(const char *userdir, int sw, int sh, int fps_cap, co
             sw, sh, preset ? preset : "balanced", fps_cap, fsr, tex);
 }
 
+static int cmp_str_asc(const void *a, const void *b)
+{
+    return strcmp(*(const char *const *)a, *(const char *const *)b);
+}
+
+static void archive_prev_log(const char *userdir, const char *logp)
+{
+    struct stat st;
+    if (stat(logp, &st) != 0 || st.st_size <= 0) return;
+    char ldir[1200];
+    snprintf(ldir, sizeof ldir, "%s/logs", userdir);
+    mkdir(ldir, 0777);
+    struct tm tm;
+    time_t mt = st.st_mtime ? st.st_mtime : time(NULL);
+    localtime_r(&mt, &tm);
+    char dst[1280];
+    snprintf(dst, sizeof dst, "%s/runtime_%04d%02d%02d_%02d%02d%02d.log",
+             ldir, tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday,
+             tm.tm_hour, tm.tm_min, tm.tm_sec);
+    if (rename(logp, dst) != 0) unlink(logp);
+
+    /* Keep the 10 most recent archived session logs */
+    DIR *d = opendir(ldir);
+    if (!d) return;
+    char *names[128];
+    int n = 0;
+    struct dirent *de;
+    while ((de = readdir(d)) != NULL && n < 128) {
+        if (!strncmp(de->d_name, "runtime_", 8) && strstr(de->d_name, ".log"))
+            names[n++] = strdup(de->d_name);
+    }
+    closedir(d);
+    if (n > 10) {
+        qsort(names, (size_t)n, sizeof names[0], cmp_str_asc);
+        for (int i = 0; i < n - 10; i++) {
+            char oldp[1344];
+            snprintf(oldp, sizeof oldp, "%s/%s", ldir, names[i]);
+            unlink(oldp);
+        }
+    }
+    for (int i = 0; i < n; i++) free(names[i]);
+}
+
 __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
 {
     env_from_property();
@@ -474,6 +519,7 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
     }
     char logp[1200];
     snprintf(logp, sizeof logp, "%s/runtime.log", w64_userdir);
+    archive_prev_log(w64_userdir, logp);
     unlink(logp);
     setenv("W64_LOGFILE", logp, 0);
     if (getenv("W64_TRACE")) w64_trace = atoi(getenv("W64_TRACE"));
@@ -506,7 +552,13 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
     /* Self-describing startup diagnostic header (also persisted for 1-Tap Copy Log). */
     w64_log("[diag] GPU: %s", re2GetDetectedGpu());
     w64_log("[diag] %s", re2GetVulkanDriverSummary());
-    w64_log("[diag] Render: %dx%d | Preset: %s | FPS cap: %d | JIT: re2jit-v4", g_sw, g_sh, preset, fps_cap);
+    w64_log("[diag] Render: %dx%d | Preset: %s | FPS cap: %d | CPU: %s | Shaders: %s | Telemetry: %s | HUD: %s | Turbo: %s | JIT: re2jit-v4",
+            g_sw, g_sh, preset, fps_cap,
+            getenv("W64_NCPU") && *getenv("W64_NCPU") ? getenv("W64_NCPU") : "auto",
+            getenv("HP_DXVK_ASYNC_THREADS") && *getenv("HP_DXVK_ASYNC_THREADS") ? getenv("HP_DXVK_ASYNC_THREADS") : "2",
+            (getenv("W64_PROF") && atoi(getenv("W64_PROF")) != 0) ? "on" : "off",
+            (getenv("DXVK_HUD") && *getenv("DXVK_HUD")) ? getenv("DXVK_HUD") : "off",
+            (getenv("RE2_ADRENO_TURBO") && atoi(getenv("RE2_ADRENO_TURBO")) != 0) ? "on" : "off");
     w64_log("[diag] Game: %s | User: %s | Saves: %s", w64_gamedir, w64_userdir,
             getenv("W64_SAVEDIR") ? getenv("W64_SAVEDIR") : "(default)");
     {

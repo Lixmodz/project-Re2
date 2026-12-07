@@ -229,6 +229,33 @@ static void ucrt_wcsncpy_s_(CPU *c)
 }
 
 /* ---- UCRT convert ---- */
+static void ucrt_atol_(CPU *c) { const char *s = AS(0); RET((uint32_t)(int32_t)(s ? atol(s) : 0)); }
+static void ucrt_strtoui64_(CPU *c)
+{
+    const char *s = AS(0); uint64_t endp = A(1); int base = AI(2);
+    char *ep = NULL;
+    unsigned long long v = s ? strtoull(s, &ep, base) : 0;
+    if (endp) wr64(endp, (uint64_t)(uintptr_t)ep);
+    RET((uint64_t)v);
+}
+static void ucrt_wcsnlen_(CPU *c)
+{
+    const uint16_t *s = AW(0); size_t maxn = (size_t)A(1), n = 0;
+    if (s) while (n < maxn && s[n]) n++;
+    RET((uint64_t)n);
+}
+static void ucrt_towlower_(CPU *c)
+{
+    uint16_t ch = (uint16_t)A(0);
+    if (ch >= 'A' && ch <= 'Z') ch += 32;
+    RET(ch);
+}
+static void k32_lstrcmpiA_(CPU *c)
+{
+    const char *a = AS(0), *b = AS(1);
+    RET((uint32_t)(a && b ? strcasecmp(a, b) : (a ? 1 : (b ? -1 : 0))));
+}
+
 static void ucrt_wtoi_(CPU *c) { char *u = w16_to_utf8(AW(0), -1); int r = atoi(u); free(u); RET((uint32_t)r); }
 static void ucrt_wtoi64_(CPU *c) { char *u = w16_to_utf8(AW(0), -1); long long r = atoll(u); free(u); RET((uint64_t)r); }
 static void ucrt_wtof_(CPU *c) { char *u = w16_to_utf8(AW(0), -1); double r = atof(u); free(u); RETD(r); }
@@ -724,6 +751,12 @@ static const w64_export_t ucrt_exports[] = {
     { "api-ms-win-crt-stdio-l1-1-0.dll", "__stdio_common_vsprintf_s", ucrt_vsprintf_ },
     { "api-ms-win-crt-stdio-l1-1-0.dll", "__stdio_common_vsnprintf_s", ucrt_vsnprintf_s_ },
     { "api-ms-win-crt-stdio-l1-1-0.dll", "__stdio_common_vswprintf", ucrt_vswprintf_ },
+    { "api-ms-win-crt-stdio-l1-1-0.dll", "__stdio_common_vswprintf_s", ucrt_vswprintf_ },
+    { "api-ms-win-crt-convert-l1-1-0.dll", "atol", ucrt_atol_ },
+    { "api-ms-win-crt-convert-l1-1-0.dll", "_strtoui64", ucrt_strtoui64_ },
+    { "api-ms-win-crt-string-l1-1-0.dll", "wcsnlen", ucrt_wcsnlen_ },
+    { "api-ms-win-crt-string-l1-1-0.dll", "towlower", ucrt_towlower_ },
+    { "KERNEL32.dll", "lstrcmpiA", k32_lstrcmpiA_ },
     { "api-ms-win-crt-stdio-l1-1-0.dll", "__stdio_common_vsnwprintf_s", ucrt_vsnwprintf_s_ },
     { "api-ms-win-crt-stdio-l1-1-0.dll", "__stdio_common_vfprintf", ucrt_vfprintf_ },
     { "api-ms-win-crt-stdio-l1-1-0.dll", "__stdio_common_vfwprintf", ucrt_vfwprintf_ },

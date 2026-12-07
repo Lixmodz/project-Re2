@@ -38,7 +38,10 @@ public class PadView extends View {
     };
     private final RectF toggle = new RectF();
     private boolean shown;
+    private View gameSurface;
     private float lookX, lookY;
+
+    void setGameSurface(View v) { this.gameSurface = v; }
     static final float LOOK_GAIN = 1.0f;
     private final SparseArray<Integer> owner = new SparseArray<>();
     private float stickCx, stickCy, stickR, lx, ly, rx, ry, rsX0, rsY0;
@@ -162,8 +165,18 @@ public class PadView extends View {
             if (h != null) {
                 if (h == -1) { lx = 0; ly = 0; }
                 if (h == -2) {
-                    if (!rsMoved && e.getEventTime() - rsT0 < 300)
-                        Re2Activity.nativeTap(e.getX(idx) / getWidth(), e.getY(idx) / getHeight());
+                    if (!rsMoved && e.getEventTime() - rsT0 < 300) {
+                        float tx = e.getX(idx), ty = e.getY(idx);
+                        float nx, ny;
+                        if (gameSurface != null && gameSurface.getWidth() > 0 && gameSurface.getHeight() > 0) {
+                            nx = Math.max(0f, Math.min(1f, (tx - gameSurface.getX()) / gameSurface.getWidth()));
+                            ny = Math.max(0f, Math.min(1f, (ty - gameSurface.getY()) / gameSurface.getHeight()));
+                        } else {
+                            nx = tx / Math.max(1, getWidth());
+                            ny = ty / Math.max(1, getHeight());
+                        }
+                        Re2Activity.nativeTap(nx, ny);
+                    }
                 }
                 if (h >= 0) held &= ~btns[h].bits;
             }

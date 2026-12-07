@@ -43,11 +43,18 @@ public class Launcher extends Activity {
     static final String PREF_PRESET = "gfx_preset"; // low | balanced | high
     static final String PREF_FPS = "fps_cap";      // 30 | 60
     static final String PREF_TOUCH = "touch_mode"; // auto | on | off
+    static final String PREF_FPS_HUD = "fps_hud";
+    static final String PREF_ADRENO_TURBO = "adreno_turbo";
+    static final String PREF_PERF_LOG = "perf_log";
+    static final String PREF_CPU_CORES = "cpu_cores";         // 6 | 4 | 8
+    static final String PREF_SHADER_THREADS = "shader_threads"; // 2 | 4
+    static final String PREF_ASPECT = "aspect_mode";          // full | 16_9
 
     private TextView status, helpView;
     private ProgressBar bar;
     private Button play, importBtn, packBtn, cancelBtn;
     private Button presetBtn, resBtn, fpsBtn, touchBtn, drvBtn, importDrvBtn, removeDrvBtn, clearJitBtn, copyLogBtn;
+    private Button hudBtn, turboBtn, perfLogBtn, cpuBtn, shaderBtn, aspectBtn;
     private android.os.ParcelFileDescriptor packFd;
     private GameImporter importer;
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -115,6 +122,15 @@ public class Launcher extends Activity {
         }
         for (File o : allObbDirs(a)) {
             if (GameImporter.installed(o)) return o;
+        }
+        File[] media = a.getExternalMediaDirs();
+        if (media != null) {
+            for (File m : media) {
+                if (m != null) {
+                    File mg = new File(m, "game");
+                    if (GameImporter.installed(mg)) return mg;
+                }
+            }
         }
         return bestImportDir(a);
     }
@@ -194,6 +210,20 @@ public class Launcher extends Activity {
         drvBtn.setText(getString(R.string.setting_driver, driverLabel(p)));
         VulkanDriverManager.CustomDriver selCustom = VulkanDriverManager.findSelected(this, p);
         removeDrvBtn.setVisibility(selCustom != null ? View.VISIBLE : View.GONE);
+
+        boolean hud = p.getBoolean(PREF_FPS_HUD, false);
+        hudBtn.setText(getString(R.string.setting_fps_hud, getString(hud ? R.string.opt_on : R.string.opt_off)));
+        boolean turbo = p.getBoolean(PREF_ADRENO_TURBO, false);
+        turboBtn.setText(getString(R.string.setting_turbo, getString(turbo ? R.string.opt_on : R.string.opt_off)));
+        boolean perf = p.getBoolean(PREF_PERF_LOG, true);
+        perfLogBtn.setText(getString(R.string.setting_perf_log, getString(perf ? R.string.opt_on : R.string.opt_off)));
+
+        String cpus = p.getString(PREF_CPU_CORES, "6");
+        cpuBtn.setText(getString(R.string.setting_cpu_cores, cpus));
+        String sh = p.getString(PREF_SHADER_THREADS, "2");
+        shaderBtn.setText(getString(R.string.setting_shader_threads, sh));
+        String asp = p.getString(PREF_ASPECT, "full");
+        aspectBtn.setText(getString(R.string.setting_aspect, getString("16_9".equals(asp) ? R.string.aspect_16_9 : R.string.aspect_full)));
     }
 
     private void cycleDriver() {
@@ -247,10 +277,16 @@ public class Launcher extends Activity {
         sb.append("Device: ").append(Build.MANUFACTURER).append(' ').append(Build.MODEL)
           .append(" (Android ").append(Build.VERSION.RELEASE).append(" / API ").append(Build.VERSION.SDK_INT).append(")\n");
         sb.append("Launcher Settings: res=").append(p.getString(PREF_RES, "720"))
+          .append(" aspect=").append(p.getString(PREF_ASPECT, "full"))
           .append(" preset=").append(p.getString(PREF_PRESET, "balanced"))
           .append(" fps=").append(p.getInt(PREF_FPS, 60))
           .append(" driver=").append(p.getString(VulkanDriverManager.PREF_DRIVER_MODE, "auto"))
-          .append(" touch=").append(p.getString(PREF_TOUCH, "auto")).append('\n');
+          .append(" touch=").append(p.getString(PREF_TOUCH, "auto"))
+          .append(" hud=").append(p.getBoolean(PREF_FPS_HUD, false))
+          .append(" turbo=").append(p.getBoolean(PREF_ADRENO_TURBO, false))
+          .append(" perf=").append(p.getBoolean(PREF_PERF_LOG, true))
+          .append(" cpu=").append(p.getString(PREF_CPU_CORES, "6"))
+          .append(" shaders=").append(p.getString(PREF_SHADER_THREADS, "2")).append('\n');
         VulkanDriverManager.CustomDriver cd = VulkanDriverManager.findSelected(this, p);
         if (cd != null) {
             sb.append("Custom Vulkan Driver: ").append(cd.name).append(" (").append(cd.dirPath).append('/').append(cd.libName).append(")\n");
@@ -428,6 +464,64 @@ public class Launcher extends Activity {
         settingsRow2.addView(removeDrvBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT));
         settingsRow2.addView(touchBtn, wp);
         col.addView(settingsRow2);
+
+        LinearLayout settingsRow3 = new LinearLayout(this);
+        settingsRow3.setOrientation(LinearLayout.HORIZONTAL);
+        settingsRow3.setPadding(0, dp(6), 0, 0);
+        hudBtn = new Button(this);
+        hudBtn.setOnClickListener(v -> {
+            SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
+            p.edit().putBoolean(PREF_FPS_HUD, !p.getBoolean(PREF_FPS_HUD, false)).apply();
+            updateSettingButtons();
+        });
+        turboBtn = new Button(this);
+        turboBtn.setOnClickListener(v -> {
+            SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
+            p.edit().putBoolean(PREF_ADRENO_TURBO, !p.getBoolean(PREF_ADRENO_TURBO, false)).apply();
+            updateSettingButtons();
+        });
+        perfLogBtn = new Button(this);
+        perfLogBtn.setOnClickListener(v -> {
+            SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
+            p.edit().putBoolean(PREF_PERF_LOG, !p.getBoolean(PREF_PERF_LOG, true)).apply();
+            updateSettingButtons();
+        });
+        settingsRow3.addView(hudBtn, wp);
+        settingsRow3.addView(turboBtn, wp);
+        settingsRow3.addView(perfLogBtn, wp);
+        col.addView(settingsRow3);
+
+        LinearLayout settingsRow4 = new LinearLayout(this);
+        settingsRow4.setOrientation(LinearLayout.HORIZONTAL);
+        settingsRow4.setPadding(0, dp(6), 0, 0);
+        cpuBtn = new Button(this);
+        cpuBtn.setOnClickListener(v -> {
+            SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
+            String cur = p.getString(PREF_CPU_CORES, "6");
+            String next = "6".equals(cur) ? "4" : "4".equals(cur) ? "8" : "6";
+            p.edit().putString(PREF_CPU_CORES, next).apply();
+            updateSettingButtons();
+        });
+        shaderBtn = new Button(this);
+        shaderBtn.setOnClickListener(v -> {
+            SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
+            String cur = p.getString(PREF_SHADER_THREADS, "2");
+            String next = "2".equals(cur) ? "4" : "2";
+            p.edit().putString(PREF_SHADER_THREADS, next).apply();
+            updateSettingButtons();
+        });
+        aspectBtn = new Button(this);
+        aspectBtn.setOnClickListener(v -> {
+            SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
+            String cur = p.getString(PREF_ASPECT, "full");
+            String next = "full".equals(cur) ? "16_9" : "full";
+            p.edit().putString(PREF_ASPECT, next).apply();
+            updateSettingButtons();
+        });
+        settingsRow4.addView(cpuBtn, wp);
+        settingsRow4.addView(shaderBtn, wp);
+        settingsRow4.addView(aspectBtn, wp);
+        col.addView(settingsRow4);
         updateSettingButtons();
 
         LinearLayout toolsRow = new LinearLayout(this);
@@ -559,6 +653,12 @@ public class Launcher extends Activity {
         i.putExtra("gfx_preset", p.getString(PREF_PRESET, "balanced"));
         i.putExtra("fps_cap", p.getInt(PREF_FPS, 60));
         i.putExtra("touch_mode", p.getString(PREF_TOUCH, "auto"));
+        i.putExtra("fps_hud", p.getBoolean(PREF_FPS_HUD, false));
+        i.putExtra("adreno_turbo", p.getBoolean(PREF_ADRENO_TURBO, false));
+        i.putExtra("perf_log", p.getBoolean(PREF_PERF_LOG, true));
+        i.putExtra("cpu_cores", p.getString(PREF_CPU_CORES, "6"));
+        i.putExtra("shader_threads", p.getString(PREF_SHADER_THREADS, "2"));
+        i.putExtra("aspect_mode", p.getString(PREF_ASPECT, "full"));
         VulkanDriverManager.CustomDriver cd = VulkanDriverManager.findSelected(this, p);
         if (cd != null) {
             i.putExtra("vk_driver", "custom");

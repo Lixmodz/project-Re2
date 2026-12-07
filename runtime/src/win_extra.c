@@ -714,7 +714,13 @@ static void GetSidSubAuthority_(CPU *c) { RET(A(0) + 8 + 4 * (uint64_t)AU(1)); }
 static void GetSidSubAuthorityCount_(CPU *c) { RET(A(0) + 1); }
 
 /* ------------------------------------------------------------------ kernel32 queries */
-static int ncpu(void) { long n = sysconf(_SC_NPROCESSORS_ONLN); return n > 0 && n < 64 ? (int)n : 4; }
+static int ncpu(void)
+{
+    const char *e = getenv("W64_NCPU");
+    if (e && atoi(e) > 0) { int v = atoi(e); return v > 32 ? 32 : v; }
+    long n = sysconf(_SC_NPROCESSORS_ONLN);
+    return n > 0 && n < 64 ? (int)n : 4;
+}
 /* SYSTEM_LOGICAL_PROCESSOR_INFORMATION: one RelationProcessorCore entry (32 bytes) per core */
 static void GetLogicalProcessorInformation_(CPU *c)
 {

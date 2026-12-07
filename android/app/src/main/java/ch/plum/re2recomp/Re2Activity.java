@@ -1,6 +1,7 @@
 package ch.plum.re2recomp;
 
 import android.content.SharedPreferences;
+import android.graphics.Color;
 import android.os.Bundle;
 import android.os.Process;
 import android.util.DisplayMetrics;
@@ -49,7 +50,9 @@ public class Re2Activity extends SDLActivity {
         SharedPreferences prefs = getSharedPreferences(Launcher.PREFS, MODE_PRIVATE);
         touchMode = (in != null && in.hasExtra("touch_mode")) ? in.getStringExtra("touch_mode") : prefs.getString(Launcher.PREF_TOUCH, "auto");
         if (mLayout != null) {
+            mLayout.setBackgroundColor(Color.BLACK);
             padView = new PadView(this, touchMode);
+            padView.setGameSurface(mSurface);
             mLayout.addView(padView,
                     new RelativeLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         }
@@ -58,11 +61,24 @@ public class Re2Activity extends SDLActivity {
         String saveDir = (in != null && in.hasExtra("save_dir")) ? in.getStringExtra("save_dir") : Launcher.saveDir(this).getAbsolutePath();
         nativeSetenv("W64_SAVEDIR", saveDir);
 
-        /* Graphics preset & FPS cap */
+        /* Graphics preset, FPS cap, and performance tuning switches */
         String preset = (in != null && in.hasExtra("gfx_preset")) ? in.getStringExtra("gfx_preset") : prefs.getString(Launcher.PREF_PRESET, "balanced");
         int fpsCap = (in != null && in.hasExtra("fps_cap")) ? in.getIntExtra("fps_cap", 60) : prefs.getInt(Launcher.PREF_FPS, 60);
+        boolean fpsHud = (in != null && in.hasExtra("fps_hud")) ? in.getBooleanExtra("fps_hud", false) : prefs.getBoolean(Launcher.PREF_FPS_HUD, false);
+        boolean adrenoTurbo = (in != null && in.hasExtra("adreno_turbo")) ? in.getBooleanExtra("adreno_turbo", false) : prefs.getBoolean(Launcher.PREF_ADRENO_TURBO, false);
+        boolean perfLog = (in != null && in.hasExtra("perf_log")) ? in.getBooleanExtra("perf_log", true) : prefs.getBoolean(Launcher.PREF_PERF_LOG, true);
+        String cpuCores = (in != null && in.hasExtra("cpu_cores")) ? in.getStringExtra("cpu_cores") : prefs.getString(Launcher.PREF_CPU_CORES, "6");
+        String shaderThreads = (in != null && in.hasExtra("shader_threads")) ? in.getStringExtra("shader_threads") : prefs.getString(Launcher.PREF_SHADER_THREADS, "2");
+        String aspectMode = (in != null && in.hasExtra("aspect_mode")) ? in.getStringExtra("aspect_mode") : prefs.getString(Launcher.PREF_ASPECT, "full");
+
         nativeSetenv("W64_GFX_PRESET", preset);
         nativeSetenv("W64_FPS_CAP", String.valueOf(fpsCap));
+        nativeSetenv("DXVK_HUD", fpsHud ? "fps" : "");
+        nativeSetenv("RE2_ADRENO_TURBO", adrenoTurbo ? "1" : "0");
+        nativeSetenv("W64_PROF", perfLog ? "1" : "0");
+        nativeSetenv("HP_STUTTER", perfLog ? "1" : "0");
+        if (cpuCores != null && !cpuCores.isEmpty()) nativeSetenv("W64_NCPU", cpuCores);
+        if (shaderThreads != null && !shaderThreads.isEmpty()) nativeSetenv("HP_DXVK_ASYNC_THREADS", shaderThreads);
         android.view.WindowManager.LayoutParams lp = getWindow().getAttributes();
         lp.preferredRefreshRate = (float) fpsCap;
         getWindow().setAttributes(lp);
@@ -91,20 +107,38 @@ public class Re2Activity extends SDLActivity {
             }
         }
 
-        /* Internal render resolution scaling (preserving exact device aspect ratio) */
+        /* Internal render resolution scaling + optional 16:9 letterboxed aspect ratio */
         String resMode = (in != null && in.hasExtra("res_mode")) ? in.getStringExtra("res_mode") : prefs.getString(Launcher.PREF_RES, "720");
-        if (!"native".equals(resMode)) {
-            int maxW = "540".equals(resMode) ? 960 : "900".equals(resMode) ? 1600 : 1280;
-            DisplayMetrics dm = new DisplayMetrics();
-            getWindowManager().getDefaultDisplay().getRealMetrics(dm);
-            int w = Math.max(dm.widthPixels, dm.heightPixels), h = Math.min(dm.widthPixels, dm.heightPixels);
-            if (w > maxW) {
-                int sw = maxW, sh = Math.round((float) h * maxW / w / 16f) * 16;
-                Log.i("RE2Recomp", "render surface " + sw + "x" + sh + " (display " + w + "x" + h + ")");
-                mSurface.setLayoutParams(new RelativeLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-                mSurface.getHolder().setFixedSize(sw, sh);
-                nativeSetenv("W64_RENDER_SIZE", sw + "x" + sh);
+        boolean force16x9 = "16_9".equals(aspectMode);
+        DisplayMetrics dm = new DisplayMetrics();
+        getWindowManager().getDefaultDisplay().getRealMetrics(dm);
+        int dispW = Math.max(dm.widthPixels, dm.heightPixels), dispH = Math.min(dm.widthPixels, dm.heightPixels);
+        int viewW = dispW, viewH = dispH;
+        if (force16x9) {
+            if (dispW * 9 > dispH * 16) {
+                viewH = dispH;
+                viewW = Math.round((float) dispH * 16f / 9f);
+            } else if (dispW * 9 < dispH * 16) {
+                viewW = dispW;
+                viewH = Math.round((float) dispW * 9f / 16f);
             }
+            RelativeLayout.LayoutParams slp = new RelativeLayout.LayoutParams(viewW, viewH);
+            slp.addRule(RelativeLayout.CENTER_IN_PARENT);
+            mSurface.setLayoutParams(slp);
+        } else {
+            mSurface.setLayoutParams(new RelativeLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        }
+
+        if (!"native".equals(resMode) || force16x9) {
+            int maxW = "540".equals(resMode) ? 960 : "900".equals(resMode) ? 1600 : "native".equals(resMode) ? viewW : 1280;
+            int sw = Math.min(viewW, maxW);
+            sw = Math.max(640, (sw / 16) * 16);
+            int sh = Math.max(360, Math.round((float) sw * viewH / viewW / 16f) * 16);
+            if (force16x9 && sw == 1280) sh = 720;
+            if (force16x9 && sw == 960) sh = 540;
+            Log.i("RE2Recomp", "render surface " + sw + "x" + sh + " aspect=" + aspectMode + " view=" + viewW + "x" + viewH + " (display " + dispW + "x" + dispH + ")");
+            mSurface.getHolder().setFixedSize(sw, sh);
+            nativeSetenv("W64_RENDER_SIZE", sw + "x" + sh);
         }
     }
 

@@ -129,6 +129,11 @@ static bool isTurnipAutoGpu(const std::string& raw, uint32_t vendorId) {
 
 extern "C" void re2LoadCustomVulkanDriver(const char* tempDir) {
 #ifdef RE2_ADRENOTOOLS
+    const char* turboEnv = std::getenv("RE2_ADRENO_TURBO");
+    if (turboEnv && std::atoi(turboEnv) != 0) {
+        adrenotools_set_turbo(true);
+        __android_log_print(ANDROID_LOG_INFO, "RE2Recomp", "Adreno turbo clocks enabled (adrenotools_set_turbo)");
+    }
     uint32_t vendorId = 0;
     std::string detectedGpu = readKgslModel();
     if (detectedGpu.empty()) detectedGpu = querySystemVulkanGpu(&vendorId);

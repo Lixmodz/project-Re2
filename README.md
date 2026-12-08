@@ -2,21 +2,23 @@
   <img src="docs/icon_512.png" width="144" alt="Project Raccoon Icon" />
 </p>
 
-<h1 align="center">Project Raccoon</h1>
+<h1 align="center">Resident Evil 2 — Android (Project Raccoon)</h1>
 
 <p align="center">
-  RE Engine (2019 · PC DX11 non-RT) native recompilation runtime for Android ARM64 — <strong>AOT-First</strong>.<br>
-  Based on <a href="https://github.com/zwaetschge"><strong>zwaetschge</strong></a>'s original upstream project. Android fork by <a href="https://github.com/XHYN-PH">XHYN-PH</a>.
+  <strong>Resident Evil 2</strong> (2019 · PC DX11 non-RT) native recompilation runtime for Android ARM64 — <strong>AOT-First</strong>.<br>
+  Based on <a href="https://github.com/zwaetschge"><strong>zwaetschge</strong></a>'s original upstream project. Modified and Enhanced by <a href="https://youtube.com/@xhyn_ph"><strong>XHYN_PH</strong></a>.
 </p>
 
 <p align="center">
   <a href="https://github.com/zwaetschge">Original Author (zwaetschge)</a> ·
+  <a href="https://github.com/XHYN-PH/project-biohazard">Resident Evil 7 (Project Biohazard)</a> ·
+  <a href="https://github.com/XHYN-PH/project-peninsula">Project Peninsula</a> ·
   <a href="https://youtube.com/@xhyn_ph">YouTube</a> ·
   <a href="https://t.me/xhynports">Telegram</a> ·
   <a href="CHANGELOG.md">Changelog</a>
 </p>
 
-**Project Raccoon is an AOT-first Android fork** based on the original **RE Engine (2019)** Android ARM64 recompilation runtime created by **[zwaetschge](https://github.com/zwaetschge)** (currently tracking upstream **`v0.3.2`**). It runs the PC **DirectX 11 non-RT** build of the 2019 RE Engine title natively on 64-bit ARM64 Android devices using Cranelift x86-64 → ARM64 recompilation and DXVK-Native Vulkan — no Wine, no Box64, and no x86 emulator.
+**Resident Evil 2 for Android (`Project Raccoon`) is an AOT-first fork** based on the original **Resident Evil 2** Android ARM64 recompilation runtime created by **[zwaetschge](https://github.com/zwaetschge)**. It runs the PC **DirectX 11 non-RT** build natively on 64-bit ARM64 Android devices using Cranelift x86-64 → ARM64 recompilation and switchable **DXVK Native (`1.9.2` / `2.6.9-gplall`)** Vulkan — no Wine, no Box64, and no x86 emulator.
 
 > **Upstream Credit:** Virtually all of the foundational engineering behind this runtime — the clean-room `re2jit-v4` Cranelift ARM64 JIT/AOT compiler, Win64 runtime, DXVK-Native mobile TBDR & render-pass optimizations, zero-syscall `_setjmp`/`_longjmp` EH runtime, `libadrenotools` Turnip loader, and Android launcher — is the original work of **[zwaetschge](https://github.com/zwaetschge)**. **Project Raccoon exists because of his work** and stays synced with his upstream releases.
 
@@ -33,6 +35,9 @@ Project Raccoon includes everything from **[zwaetschge](https://github.com/zwaet
 | Area | Original Upstream (`v0.3.2`) | Project Raccoon (`XHYN-PH` fork) |
 | --- | --- | --- |
 | **Build Priority** | Dual-mode (Lazy JIT primary, optional AOT) | **ARM64 AOT-first** (`--caps 7` Snapdragon 8 Gen 1/2/3/Elite & portable `--caps 0`) with Lazy-JIT fallback |
+| **DXVK & Async Shaders** | Bundled DXVK `1.9.2` | **Switchable DXVK `1.9.2` ↔ `2.6.9-gplall`** (`dlopen` plugins, persistent `VkPipelineCache`, allocator race & `VK_SUBOPTIMAL_KHR` fixes) + **Async Shaders** (`On (GPL+Async)` / `Async Only` / `Off`) + `dxvk.numCompilerThreads` |
+| **Thermal, ADPF & Rumble** | Static scheduling, no vibration | **Android ADPF** (`APerformanceHintManager`), `mallopt(M_PURGE, 0)` heap purging, **Dual Gamepad + Phone Haptic Rumble** (`Pad + Phone / Gamepad / Phone / Off`), and **VRAM Budget** (`Auto / 2–6 GB`) |
+| **In-Game Quick Settings** | Top-right Pad toggle only | Non-focus-stealing Canvas **`⚙` Quick Settings Drawer** (drag-to-customize touch layout, opacity, scale, mouse/look sensitivity, live FPS + DXVK pill, rumble mode) |
 | **AOT / Cache Memory** | Loads AOT bundle and full Lazy-JIT cache on top | Deduplicates & auto-compacts overlay Lazy-JIT cache against AOT (`-180+ MiB` RWX RAM / swap on upgrade, prevents stale JIT code from overwriting fresh AOT) |
 | **Cutscenes & Videos** | Stubbed Media Foundation reader | Real hardware-accelerated Android **`AMediaExtractor` + `AMediaCodec` → NV12** video decoder reading directly from guest `IStream` (with 16-frame NV12 prebuffer fallback) + `[mf-codec]` telemetry |
 | **Input & Latency** | `sync=1` VSync, `maxFrameLatency = 3`, single-stick pad | Low-latency **`sync=0`** default with monotonic frame pacing, **Frame Queue (`1 / 2 / 3`, default `1`)**, SDL gamepad event batching, **dual-stick (`L` + `R`)** touch overlay, and **Android Pointer Capture** hardware mouse support |

@@ -1,5 +1,5 @@
 /*
- * android_main.c - SDL3 entry on Android for Resident Evil 2 / Biohazard RE:2 (RE Engine, DX11).
+ * android_main.c - SDL3 entry on Android for RE Engine (2019) (RE Engine, DX11).
  * SDLActivity calls SDL_main on its SDLThread with <game dir> <user dir>.
  */
 #define _GNU_SOURCE
@@ -577,7 +577,7 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
 
     SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD)) { w64_log("[android] SDL_Init: %s", SDL_GetError()); return 1; }
-    g_win = SDL_CreateWindow("Resident Evil 2", 0, 0, SDL_WINDOW_FULLSCREEN);
+    g_win = SDL_CreateWindow("Project Nemesis", 0, 0, SDL_WINDOW_FULLSCREEN);
     if (!g_win) { w64_log("[android] SDL_CreateWindow: %s", SDL_GetError()); return 1; }
     SDL_GetWindowSizeInPixels(g_win, &g_sw, &g_sh);
     const char *rs = getenv("W64_RENDER_SIZE");

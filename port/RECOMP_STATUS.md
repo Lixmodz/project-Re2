@@ -1,6 +1,6 @@
-# Resident Evil 2 Android — Port Status & Verification Ledger
+# Project Nemesis (RE Engine 2019) — Port Status & Verification Ledger
 
-Target build: **Resident Evil 2 / Biohazard RE:2** (PC Steam, DirectX 11 non-RT branch, AppID `883710`, `re2.exe` `150.7 MB` PE32+ x86-64, timestamp `2023-07-05`, `re_chunk_000.pak` `23.0 GB`).
+Target build: **RE Engine (2019)** (PC Steam, DirectX 11 non-RT branch, AppID `883710`, `re2.exe` `150.7 MB` PE32+ x86-64, timestamp `2023-07-05`, `re_chunk_000.pak` `23.0 GB`).
 
 ## Architecture
 - **CPU**: Clean-room on-device x86-64 → ARM64/x86-64 Cranelift Lazy JIT (`jit/`, `libre2jit.a`, `re2jit-v4`), `iced-x86` decoder with automatic `MAX_INSNS = 4096` chunk splitting for RE Engine's 455–579 KB reflection functions, runtime ARM64 capability detection (LSE/FP16/DotProd), full live `XMM0–XMM15` NEON register allocation + vectorized SSE/SSE2/SSSE3/SSE4.1 lowering, inline `LOCK`/atomic RMW/CAS, fused `(CMP|TEST)+(Jcc|CMOVcc|SETcc)`, read-only PE section tracking (`ro_ranges`), ARM64 x86-TSO acquire/release ordering default ON (`SE64_JIT_TSO=3`), per-thread 1024-entry L1 direct-mapped `CodeTable` cache, persistent disk code cache (`re2jit-v4-<arch>-c<caps>-t<tso>-<sha16>.bin`, auto-cleaning v1–v3 caches), W^X 4 MiB slabs, Win64 SEH (`eh64.c`) + cross-frame `setjmp`/`longjmp`.
@@ -32,7 +32,7 @@ Target build: **Resident Evil 2 / Biohazard RE:2** (PC Steam, DirectX 11 non-RT 
 ### Android ARM64 Hardware Verification (AYN Odin3 · Snapdragon 8 Elite · Adreno 830 · Android 15)
 | Milestone | Status | Evidence |
 |---|---|---|
-| Clean-room ARM64 APK build (`0` lifted symbols, `0` LRCPC2, 16-KiB PT_LOAD, v3 signed, no v4 `.idsig`) | PASS | `out/ResidentEvil2-Android-Lazy-0.3.1.apk` (`7.4 MB`, `versionCode 11`, SHA-256 `f711588290c46837a6cfea90659a206c3d83b63979a629bf8d995436c61af591`, unstripped Turnip 26 SHA-256 `3806560e…`) |
+| Clean-room ARM64 APK build (`0` lifted symbols, `0` LRCPC2, 16-KiB PT_LOAD, v3 signed, no v4 `.idsig`) | PASS | `out/ProjectNemesis-Android-Lazy-0.3.1.apk` (`7.4 MB`, `versionCode 11`, SHA-256 `f711588290c46837a6cfea90659a206c3d83b63979a629bf8d995436c61af591`, unstripped Turnip 26 SHA-256 `3806560e…`) |
 | Clean-tree repository audit (`0` game files/binaries/secrets) | PASS | `python3 tools/audit_clean_tree.py` (`AUDIT PASS`) |
 | Bilingual Launcher (German locale auto-detect, RAM-aware defaults, Vulkan driver selector + `.zip/.so` import, Clear Cache, Copy Log) | PASS | `docs/images/android-launcher-de.jpg` |
 | On-device ARM64 Cranelift Lazy JIT (`re2jit-v4` with NEON XMM, inline atomics, CMP fusion, TSO) + stale cache cleanup | PASS | Odin3 & Tab S8 Ultra: `~65k` cached functions (`310–313 MB` `re2jit-v4-aarch64-c7-t3-*.bin`), `0` LRCPC2 instructions |

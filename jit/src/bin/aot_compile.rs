@@ -1,4 +1,4 @@
-//! Clean-room parallel ARM64 AOT cross-compiler for Resident Evil 2 / Biohazard RE:2 (`re2.exe`).
+//! Clean-room parallel ARM64 AOT cross-compiler for RE Engine (2019) (`re2.exe`).
 //!
 //! Maps the user's legally owned Win64 PE32+ `re2.exe` (Steam DX11 non-RT branch) at its exact
 //! runtime base (`0x140000000`), harvests all `.pdata` functions (+ SteamStub 3.1 OEP), compiles

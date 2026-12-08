@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Clean-room repository audit for resident-evil-2-android.
+"""Clean-room repository audit for project-nemesis.
 Verifies no copyrighted game files, lifted C code, binaries, APKs, keystores,
 private LAN IPs, or internal infrastructure names are tracked or staged in git."""
 import pathlib, re, subprocess, sys

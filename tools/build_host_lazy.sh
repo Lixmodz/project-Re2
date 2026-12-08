@@ -1,5 +1,5 @@
 #!/bin/sh
-# Linux x86-64 Lazy JIT host build for Resident Evil 2.
+# Linux x86-64 Lazy JIT host build for RE Engine (2019).
 set -e
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"

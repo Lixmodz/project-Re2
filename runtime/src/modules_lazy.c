@@ -1,5 +1,5 @@
 /*
- * modules_lazy.c - Clean-room module layout table for Resident Evil 2 Lazy JIT builds.
+ * modules_lazy.c - Clean-room module layout table for RE Engine (2019) Lazy JIT builds.
  * Loads re2.exe from the user's PC copy at runtime.
  */
 #ifdef W64_LAZY_JIT

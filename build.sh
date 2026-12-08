@@ -1,10 +1,10 @@
 #!/bin/sh
-# One-command Dual-Mode Android APK build for Resident Evil 2 / Biohazard RE:2 (arm64-v8a):
+# One-command Dual-Mode Android APK build for RE Engine (2019) (arm64-v8a):
 #   Clean-Room Lazy JIT APK (default, zero game files needed):
 #     ./build.sh --lazy
 #   Self-Build ARM64 AOT APK (with automatic Lazy-JIT fallback, from your own PC DX11 non-RT copy):
-#     ./build.sh --aot "/path/to/RESIDENT EVIL 2  BIOHAZARD RE2" [--caps 0|7] [--tso 3]
-#     ./build.sh "/path/to/RESIDENT EVIL 2  BIOHAZARD RE2"
+#     ./build.sh --aot "/path/to/RE-Engine-2019-PC-Folder" [--caps 0|7] [--tso 3]
+#     ./build.sh "/path/to/RE-Engine-2019-PC-Folder"
 set -e
 ROOT=$(cd "$(dirname "$0")" && pwd)
 cd "$ROOT"

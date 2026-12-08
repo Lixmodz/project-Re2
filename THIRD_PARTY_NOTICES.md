@@ -1,6 +1,6 @@
 # Third-Party Notices
 
-This repository contains clean-room runtime, launcher, build tooling, and JIT glue code licensed under the MIT License (see `LICENSE`). It contains **no** copyrighted game binaries or game assets from *Resident Evil 2 / Biohazard RE:2* (© Capcom Co., Ltd.).
+This repository contains clean-room runtime, launcher, build tooling, and JIT glue code licensed under the MIT License (see `LICENSE`). It contains **no** copyrighted game binaries or game assets from *RE Engine (2019)* (all rights belong to their respective owners).
 
 Building the Android APK fetches and links the following open-source third-party projects:
 
@@ -40,4 +40,4 @@ Building the Android APK fetches and links the following open-source third-party
 - **Usage**: Optional runtime utility headers.
 
 ## Game Trademarks & Copyright
-*Resident Evil*, *Resident Evil 2*, *Biohazard*, and *RE Engine* are trademarks or registered trademarks of Capcom Co., Ltd. This is an independent, unofficial open-source compatibility project and is not affiliated with or endorsed by Capcom Co., Ltd. You must own a legal PC copy of the game (Steam DX11 non-RT branch) to supply the game files.
+All third-party engine and title trademarks belong to their respective owners. This is an independent, unofficial open-source compatibility project and is not affiliated with or endorsed by the original rights holders You must own a legal PC copy of the game (Steam DX11 non-RT branch) to supply the game files.

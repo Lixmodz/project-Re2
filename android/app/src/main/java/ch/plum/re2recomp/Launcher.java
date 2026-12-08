@@ -32,7 +32,7 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * Start screen for Resident Evil 2 Android: locates or imports PC game data
+ * Start screen for Project Nemesis (RE Engine 2019): locates or imports PC game data
  * (including removable SD cards via getExternalFilesDirs), manages Vulkan drivers
  * (Auto / Bundled Turnip / System / Custom .zip/.so), saves, presets, and launches the game.
  */
@@ -308,7 +308,7 @@ public class Launcher extends Activity {
 
     private void appendDiagnosticHeader(StringBuilder sb) {
         SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
-        sb.append("=== Resident Evil 2 Android Diagnostic Header ===\n");
+        sb.append("=== Project Nemesis (RE Engine 2019) Diagnostic Header ===\n");
         boolean hasAot = Re2Activity.hasBundledAot(this);
         sb.append("App: v").append(BuildConfig.VERSION_NAME)
           .append(" (code ").append(BuildConfig.VERSION_CODE)

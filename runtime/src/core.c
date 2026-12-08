@@ -248,6 +248,13 @@ static uint8_t classify_hle_fast(const char *name)
         if (!strcmp(name, "sqrt"))  return W64_HLE_FAST_SQRT;
         if (!strcmp(name, "sin"))   return W64_HLE_FAST_SIN;
         if (!strcmp(name, "strcat_s")) return W64_HLE_FAST_STRCAT_S;
+        if (!strcmp(name, "strcpy_s")) return W64_HLE_FAST_STRCPY_S;
+        if (!strcmp(name, "strncpy_s")) return W64_HLE_FAST_STRNCPY_S;
+        if (!strcmp(name, "strlen")) return W64_HLE_FAST_STRLEN;
+        break;
+    case 'w':
+        if (!strcmp(name, "wcslen")) return W64_HLE_FAST_WCSLEN;
+        if (!strcmp(name, "wcscpy_s")) return W64_HLE_FAST_WCSCPY_S;
         break;
     case 'p':
         if (!strcmp(name, "powf")) return W64_HLE_FAST_POWF;
@@ -300,6 +307,9 @@ static uint8_t classify_hle_fast(const char *name)
     case 'R':
         if (!strcmp(name, "ReleaseSRWLockShared"))    return W64_HLE_FAST_REL_SRW_S;
         if (!strcmp(name, "ReleaseSRWLockExclusive")) return W64_HLE_FAST_REL_SRW_X;
+        break;
+    case 'S':
+        if (!strcmp(name, "SwitchToThread")) return W64_HLE_FAST_YIELD;
         break;
     case 'T':
         if (!strcmp(name, "TlsGetValue")) return W64_HLE_FAST_TLS_GET;

@@ -1,70 +1,110 @@
 <p align="center">
-  <img src="docs/icon_512.png" width="128" alt="Resident Evil 2 Android Icon" />
+  <img src="docs/icon_512.png" width="144" alt="Project Nemesis Icon" />
 </p>
 
-# Resident Evil 2 — Android ARM64 (Clean-Room Lazy JIT & Self-Build AOT)
+<h1 align="center">Project Nemesis</h1>
 
-**[Deutsch (README.de.md)](README.de.md)**
+<p align="center">
+  Resident Evil 2 / Biohazard RE:2 (PC Steam DX11 non-RT) for Android ARM64 — <strong>AOT-First</strong>.<br>
+  Based on <a href="https://github.com/zwaetschge/resident-evil-2-android"><strong>zwaetschge/resident-evil-2-android</strong></a>. Android fork by <a href="https://github.com/XHYN-PH">XHYN-PH</a>.
+</p>
 
-A clean-room x86-64 → ARM64 recompilation runtime for **Resident Evil 2 / Biohazard RE:2** (PC Steam **DirectX 11 non-RT** branch, AppID `883710`) on Android — offering **both** a prebuilt 100% clean-room **Lazy JIT APK** and a reproducible **Self-Build ARM64 AOT APK** path (with automatic Lazy-JIT fallback). No Wine, no Box64, no x86 emulator, and **zero copyrighted game files** in this repository or release APK.
+<p align="center">
+  <a href="https://github.com/zwaetschge/resident-evil-2-android">Original Source (zwaetschge)</a> ·
+  <a href="https://youtube.com/@xhyn_ph">YouTube</a> ·
+  <a href="https://t.me/xhynports">Telegram</a> ·
+  <a href="CHANGELOG.md">Changelog</a>
+</p>
 
-> **Legal Notice:** You must own a legal PC copy of *Resident Evil 2 / Biohazard RE:2* (Steam DX11 non-RT beta branch: `dx11_non-rt`). The APK contains only open-source engine/runtime code and compiles functions on-device from your own `re2.exe` into a persistent local cache.
+**Project Nemesis is an AOT-first Android fork** of [**zwaetschge/resident-evil-2-android**](https://github.com/zwaetschge/resident-evil-2-android) (currently tracking upstream **`v0.3.2`**). It runs the PC Steam **DirectX 11 non-RT** build of *Resident Evil 2 / Biohazard RE:2* natively on 64-bit ARM64 Android devices using Cranelift x86-64 → ARM64 recompilation and DXVK-Native Vulkan — no Wine, no Box64, and no x86 emulator.
 
-## Android ARM64 Hardware Screenshots (AYN Odin3 · Adreno 830 & Galaxy Tab S8 Ultra · Adreno 730)
+> **Upstream Credit:** Virtually all of the foundational engineering behind this port — the clean-room `re2jit-v4` Cranelift ARM64 JIT/AOT compiler, Win64 runtime, DXVK-Native mobile TBDR & render-pass optimizations, zero-syscall `_setjmp`/`_longjmp` EH runtime, `libadrenotools` Turnip loader, and Android launcher — is the original work of **[zwaetschge](https://github.com/zwaetschge)**. **Project Nemesis exists because of his work** and stays synced with [zwaetschge/resident-evil-2-android](https://github.com/zwaetschge/resident-evil-2-android).
 
-| Playable 3D Gas Station (`59.8 fps` · Odin3 720p Balanced) | MIZOIL Interior & Flashlight (`59.8 fps` · Odin3 720p Balanced) |
-|---|---|
-| ![Gas Station 3D Gameplay](docs/images/android-gas-station-3d.jpg) | ![Gas Station Flashlight Interior](docs/images/android-gas-station-flashlight.jpg) |
+**Why AOT-first?** Project Nemesis prioritizes **Self-Build ARM64 AOT** (precompiling ~99.999% of `re2.exe` with ARMv8.1+ LSE / FP16 / DotProd `--caps 7` for Snapdragon 8 Gen 1/2/3/Elite or portable `--caps 0` for all ARM64 devices, backed by automatic Lazy-JIT fallback and overlay cache compaction). Precompiling ahead of time eliminates in-game JIT compilation stalls during area transitions while keeping RAM and swap usage tight.
 
-| Galaxy Tab S8 Ultra (`30.0 fps` locked · Adreno 730 · Turnip 26) | Native 720p High (`50.5 fps` · Odin3 4 GB Tex) |
-|---|---|
-| ![Tab S8 Ultra Gas Station 30 FPS](docs/images/android-tabs8u-gas-station-30fps.jpg) | ![Gas Station 720p High](docs/images/android-gas-station-high.jpg) |
+**You must provide your own legally owned PC copy of Resident Evil 2** (Steam `dx11_non-rt` beta branch). This repository contains **zero copyrighted game files** and zero lifted binaries. **Never share or redistribute AOT APKs compiled from your personal `re2.exe`.**
 
-| Verified `8.00 GB` VRAM & Graphics Settings | Bilingual Android Launcher (DE / EN) |
-|---|---|
-| ![Graphics VRAM Settings](docs/images/android-graphics-vram.jpg) | ![Android Launcher](docs/images/android-launcher-de.jpg) |
+---
 
-> **Hardware Verification (`v0.3.1`):**
-> - **AYN Odin3 (Snapdragon 8 Elite · Adreno 830 · 16 GB RAM · Android 15):** **`59.7–59.8 fps`** at **720p Low**, **`58.9–59.8 fps`** at **720p Balanced** (Default: `3 GB` High textures, HBAO+, SSR, SSSS, Contact Shadows, `75–78%` GPU, `thermal=0`), **`55.6–56.4 fps`** at **900p Balanced** (`p99 19.0 ms`), and **`50.3–50.5 fps`** at **720p High** (`4 GB` textures, Native 100%).
-> - **Samsung Galaxy Tab S8 Ultra (Snapdragon 8 Gen 1 · Adreno 730 · 8 GB RAM · Android 16):** **Locked `30.0 fps`** out of the box (`720p` `1280×800` Low · Interlaced · Auto **Mesa Turnip 26** Vulkan `1.4.335`) across **1,200 consecutive frames** in 2+ min continuous Gas Station gameplay (`p50 33.3 ms / p95 33.6 ms / max 35.0 ms`, `thermal_pwrlevel=0`, `3.48 GB` PSS, `0/1000` AAudio underruns, SD-card 23.5 GB PAK). See [port/RECOMP_STATUS.md](port/RECOMP_STATUS.md) for the full benchmark matrix.
+## Original Upstream vs Project Nemesis (`XHYN-PH` fork)
 
-## Architecture
-- **On-Device Cranelift ARM64 Lazy JIT (`jit/`, `re2jit-v4`):** `iced-x86` decoder + Cranelift `0.138` ARM64 backend with automatic mega-function chunk splitting (`MAX_INSNS = 4096`), full live `XMM0–XMM15` NEON vectorization, inline `LOCK`/atomic RMW/CAS, fused `CMP`/`TEST` branches, ARM64 x86-TSO acquire/release ordering default ON (`SE64_JIT_TSO=3`), per-thread L1 `CodeTable` cache, W^X 4 MiB slabs, Win64 SEH (`eh64.c`), cross-frame `setjmp`/`longjmp`, and persistent disk code cache (auto-cleaning older cache versions).
-- **Direct3D 11 → Vulkan (`gfx/dxvk/`, `gfx/hp_d3d11.cpp`):** DXVK-Native `1.9.2b` with mobile TBDR optimizations (`VK_ATTACHMENT_STORE_OP_NONE` read-only depth, opaque fullscreen `LOAD_OP_DONT_CARE`, subpass dependency narrowing, `NO_ROBUST`/`NO_INVPOS`, `d3d11.floatControls = False`, `d3d11.relaxedBarriers = True`, `dxgi.maxFrameLatency = 3`, precision monotonic `30/60 FPS` frame pacer, Adreno UMA `VK_EXT_memory_budget` fallback, mega-compute guard, zero-copy `ID3D11DeviceContext` fast paths, `libadrenotools` Auto-Turnip 26 on Adreno 6xx & legacy-Vulkan `< 1.3` Adreno 7xx + System on Adreno 7xx `>= 1.3`/8xx & Mali + Custom `.zip`/`.so` import).
-- **Win64 Runtime (`runtime/src/`):** Big.LITTLE performance-core CPU reporting (`w64_reported_cpus()`), lock-free atomic+futex SRW locks, `H_EVENT`, and recursive `CRITICAL_SECTION`, real per-thread Win32 message queues (`PostThreadMessageW`), thread-safe `re2_config.ini` INI persistence (`game_overlay/` COW with `DirectX11` guard), RAM-aware `SetupDi`/`D3DKMT` VRAM reporting (`8.00 GB` on 12+ GB / `3.00 GB` on 8 GB), WASAPI 48 kHz stereo float → SDL3 AAudio, native XInput + Raw Input, and offline async `ISteamRemoteStorage014` saves in `Android/media/ch.plum.re2recomp/saves/`.
-- **Storage, Presets & Lifecycle (`Launcher.java`, `Re2Activity.java`, `GameImporter.java`):** Automatically detects removable SD cards (`getExternalFilesDirs`) for the ~23.5 GB `re_chunk_000.pak`, supports SAF folder import, ZIP/ZIP64 packs, USB/SD copy, `Low / Balanced / High` presets, `540p / 720p / 900p / Native` scaling, isolated `:game` process for clean restarts without Force-Stop, and 1-Tap Copy Log.
+Project Nemesis includes everything from upstream [**zwaetschge/resident-evil-2-android v0.3.2**](https://github.com/zwaetschge/resident-evil-2-android) (ARM64 AOT compiler, DXVK TBDR fullscreen `LOAD_OP_DONT_CARE`, selective deferred clears, RP-safe implicit flush, zero-syscall `_setjmp`, waiter-tracked `WakeByAddress`, 1080p option, Mesa cache, and SAF log export), plus the following fork additions and fixes:
 
-## Required PC Files
-Switch your Steam copy to the **`dx11_non-rt`** beta branch (DirectX 11, non-raytraced) and provide your PC folder containing at minimum:
-- `re2.exe` (~150.7 MB, DX11 non-RT build)
-- `re_chunk_000.pak` (~23.0 GB) + any `patch_*.pak` and `re2_config_default.ini`
+| Area | Original Upstream (`v0.3.2`) | Project Nemesis (`XHYN-PH` fork) |
+| --- | --- | --- |
+| **Build Priority** | Dual-mode (Lazy JIT primary, optional AOT) | **ARM64 AOT-first** (`--caps 7` Snapdragon 8 Gen 1/2/3/Elite & portable `--caps 0`) with Lazy-JIT fallback |
+| **AOT / Cache Memory** | Loads AOT bundle and full Lazy-JIT cache on top | Deduplicates & auto-compacts overlay Lazy-JIT cache against AOT (`-180+ MiB` RWX RAM / swap on upgrade, prevents stale JIT code from overwriting fresh AOT) |
+| **Cutscenes & Progression** | Stubbed Media Foundation reader | Full `IMFSample` + `IMFMediaBuffer` 16-frame NV12 prebuffer shim (fixes post-prologue *"Now Loading"* hang) + one-shot `[mf]` lifecycle telemetry |
+| **Frame Rate & Display** | `30 / 60 FPS` | Adds **`48 FPS`** (`60 → 48 → 30`) with exact-multiple panel refresh selection (`48 / 96 / 144 Hz`) and matching `48 Hz` DXGI/Win32 reporting, plus **Aspect Ratio** (`Full Screen / 16:9 / 16:10 / 4:3`) |
+| **Launcher Tuning** | Preset, Resolution, FPS, Driver, Touch, Export Log | Adds **Interlaced (`Auto / On / Off`)**, **GPU Prof**, **CPU Cores**, **Shader Threads**, **Adreno Turbo**, **FPS HUD**, **Telemetry Log**, and AOT/overlay cache diagnostics |
+| **CPU & HLE Fast Paths** | Core Win64 runtime & DXVK `NK_REG4`/`NK_REG8` | Zero-copy `SeCpu` HLE & COM fast paths (`memcpy`/`memmove`/`memset`/`memcmp`, `libm`, lock-free sync, `GetCurrentThreadId`, `QueryPerformanceCounter`, `ldiv`, `rand`, `ClearDepthStencilView`, `MinLOD`), direct ARM64 **`CNTVCT_EL0`** QPC counter, sentinel-first dispatch, and inline tiny copies |
+| **Power & Backgrounding** | Render thread continues QPC spin while paused | Throttles QPC spin while backgrounded (`~83% → <1%` paused CPU) |
+| **Audio & Compatibility** | 48 kHz XAudio2/WASAPI → SDL3 | `FlushSourceBuffers` `OnBufferEnd`/`OnStreamEnd` callbacks, `4× dev_frames` (~120 ms) audio cushion (`0` underruns), `InetPtonW` (`0` unimplemented imports), synchronous overlapped `ReadFile`/`WriteFile` event signaling |
+| **Diagnostics & Logs** | DXVK CopyImage limiter + `[prof]` | DXVK `Logger::emitMsg` warning deduplication, accurate `[prof]` RIP attribution on zero-copy fast paths, and `[prof-wait]` hang dump |
 
-## Building from Source (Docker — Linux, macOS & Windows/WSL2)
+---
 
-### Option A: Clean-Room Lazy JIT APK (Zero PC Game Files Needed)
+## Building from Source (AOT-First)
+
+### 1. Recommended: Self-Build ARM64 AOT APK (With Lazy-JIT Fallback)
+
+Precompiles all `.pdata` functions of your legally owned `re2.exe` into an ASLR-safe relocatable ARM64 AOT bundle (`re2jit-v4-aarch64-aot-c<caps>-t3-<sha16>.bin`) embedded inside your personal APK, with automatic `re2jit-v4` Lazy-JIT fallback for any unharvested functions.
+
+```sh
+# Recommended for modern Snapdragon 8 Gen 1 / 2 / 3 / Elite (ARMv8.1+ LSE / FP16 / DotProd):
+./build.sh --aot "/path/to/RESIDENT EVIL 2  BIOHAZARD RE2" --caps 7
+
+# Portable ARMv8-A AOT (runs on every ARM64 Android device):
+./build.sh --aot "/path/to/RESIDENT EVIL 2  BIOHAZARD RE2"
+```
+
+You can pass the PC game folder, a ZIP archive, or `re2.exe` directly. Outputs a 16-KiB-aligned, v2+v3-signed personal APK to `out/ResidentEvil2-Android-AOT-<version>.apk` alongside `out/SHA256SUMS.txt`. Temporary `assets/aot/` files are removed automatically on exit so the repository stays 100% clean-room.
+
+> **Direct host build (without Docker):** If you already have Rust (`aarch64-linux-android` + host targets), JDK 17, and Android SDK/NDK 27 installed locally, invoke `sh tools/build.sh --aot /path/to/re2.exe --caps 7` with `JAVA_HOME` and `ANDROID_SDK` set.
+
+### 2. Alternative: Clean-Room Lazy JIT APK (Zero PC Game Files Needed)
+
 ```sh
 ./build.sh --lazy
 ```
-Outputs a 16-KiB-aligned, v2+v3-signed clean-room ARM64 APK (`0` lifted symbols) to `out/ResidentEvil2-Android-Lazy-<version>.apk` alongside `out/SHA256SUMS.txt`.
 
-### Option B: Self-Build ARM64 AOT APK (With Automatic Lazy-JIT Fallback)
-Precompiles all `.pdata` functions of your legally owned `re2.exe` (~314,000 functions, streamed in `< 2 GB` host RAM) into an ASLR-safe relocatable ARM64 AOT bundle (`re2jit-v4-aarch64-aot-c<caps>-t3-<sha16>.bin`) embedded inside your personal APK — eliminating first-launch and in-game JIT compilation stutters while keeping full `re2jit-v4` Lazy-JIT fallback for any unharvested targets. **Never share or redistribute AOT APKs compiled from your game copy:**
+Outputs a 100% clean-room APK (`0` lifted symbols) to `out/ResidentEvil2-Android-Lazy-<version>.apk`.
 
-```sh
-# Portable ARMv8-A AOT (runs on every ARM64 Android device):
-./build.sh --aot "/path/to/RESIDENT EVIL 2  BIOHAZARD RE2"
-# Shorthand (folder, ZIP, or re2.exe):
-./build.sh "/path/to/RESIDENT EVIL 2  BIOHAZARD RE2"
+### Clean-Tree Audit
 
-# Optional: enable ARMv8.1+ LSE/FP16/DotProd instructions for modern Snapdragon 8 Gen 1/2/3/Elite:
-./build.sh --aot "/path/to/RESIDENT EVIL 2  BIOHAZARD RE2" --caps 7
-```
-Outputs a 16-KiB-aligned, v2+v3-signed personal APK to `out/ResidentEvil2-Android-AOT-<version>.apk` alongside `out/SHA256SUMS.txt`. Temporary `assets/aot/` files are removed automatically when the build exits so your checkout remains 100% clean-room.
+Always verify zero game assets or lifted binaries exist before committing or pushing:
 
-Run the clean-tree check before committing:
 ```sh
 python3 tools/audit_clean_tree.py
 ```
 
-## License
-Original runtime, JIT glue, Android launcher, and tools are licensed under the [MIT License](LICENSE). Third-party dependencies fetched at build time (`dxvk-native`, `SDL3`, `libadrenotools`, `Mesa Turnip`, `Cranelift`, `iced-x86`) retain their respective open-source licenses.
+---
+
+## Required PC Game Files
+
+Switch your Steam copy of *Resident Evil 2 / Biohazard RE:2* (AppID `883710`) to the **`dx11_non-rt`** beta branch (DirectX 11, non-raytraced) and provide your folder containing at minimum:
+
+- `re2.exe` (Steam DX11 non-RT build)
+- `re_chunk_000.pak` (~23.0 GB) + any `patch_*.pak` and `re2_config_default.ini`
+
+---
+
+## Useful Tips
+
+- **Using `48 FPS` or `60 FPS`:** Make sure RE2's in-game **Options → Graphics → Frame Rate** is set to **Variable** (if your `data00-1.bin` system save has it set to `30`, RE2 will override the launcher cap after loading the title screen).
+- **CPU Cores on big.LITTLE Snapdragon SoCs:** Leave **CPU Cores** on **`Auto`** (or **`6`** on Snapdragon 8 Gen 3) so heavy worker threads stay on prime/performance cores instead of little efficiency cores.
+- **Upgrading from Lazy JIT to AOT:** No manual cache wipe is needed — on first launch, Project Nemesis automatically drops AOT-covered duplicates from the old Lazy-JIT cache and compacts the overlay file on disk.
+
+---
+
+## Credits & Upstream Attribution
+
+**All primary credit goes to [zwaetschge](https://github.com/zwaetschge) and the original [zwaetschge/resident-evil-2-android](https://github.com/zwaetschge/resident-evil-2-android) project.**
+
+- **[zwaetschge](https://github.com/zwaetschge)** — Creator and primary author of [resident-evil-2-android](https://github.com/zwaetschge/resident-evil-2-android), including the `re2jit-v4` Cranelift ARM64 JIT/AOT engine, Win64 runtime, DXVK-Native mobile TBDR optimizations, and Android launcher.
+- **[XHYN-PH](https://github.com/XHYN-PH)** — Project Nemesis fork maintenance, AOT-first cache compaction & diagnostics, 48 FPS/aspect/launcher controls, Media Foundation prebuffer fix, and ARM64 HLE/QPC/audio refinements.
+- **Upstream Open-Source Dependencies:** `dxvk-native`, `Cranelift` (`wasmtime`), `iced-x86`, `SDL3`, `libadrenotools`, and `Mesa Turnip` — each retains its respective open-source license.
+
+Original runtime, JIT glue, Android launcher, and tools are licensed under the [MIT License](LICENSE).
+
+For questions, benchmarks, or bug reports on this fork, attach your **Export Log** output: [Report an issue](https://github.com/XHYN-PH/project-nemesis/issues) · [Telegram](https://t.me/xhynports) · [YouTube](https://youtube.com/@xhyn_ph)

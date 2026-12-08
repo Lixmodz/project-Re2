@@ -37,9 +37,9 @@ import java.util.Locale;
  * (Auto / Bundled Turnip / System / Custom .zip/.so), saves, presets, and launches the game.
  */
 public class Launcher extends Activity {
-    private static final int PICK_FOLDER = 1, PICK_PACK = 2, PICK_DRIVER = 3;
+    private static final int PICK_FOLDER = 1, PICK_PACK = 2, PICK_DRIVER = 3, EXPORT_LOG = 4;
     static final String PREFS = "re2recomp";
-    static final String PREF_RES = "res_mode";     // 540 | 720 | 900 | native
+    static final String PREF_RES = "res_mode";     // 540 | 720 | 900 | 1080 | native
     static final String PREF_PRESET = "gfx_preset"; // low | balanced | high
     static final String PREF_FPS = "fps_cap";      // 30 | 48 | 60
     static final String PREF_TOUCH = "touch_mode"; // auto | on | off
@@ -55,7 +55,7 @@ public class Launcher extends Activity {
     private TextView status, helpView;
     private ProgressBar bar;
     private Button play, importBtn, packBtn, cancelBtn;
-    private Button presetBtn, resBtn, fpsBtn, touchBtn, drvBtn, importDrvBtn, removeDrvBtn, clearJitBtn, copyLogBtn;
+    private Button presetBtn, resBtn, fpsBtn, touchBtn, drvBtn, importDrvBtn, removeDrvBtn, clearJitBtn, copyLogBtn, exportLogBtn;
     private Button hudBtn, turboBtn, perfLogBtn, cpuBtn, shaderBtn, aspectBtn, interlacedBtn, gpuProfBtn;
     private android.os.ParcelFileDescriptor packFd;
     private GameImporter importer;
@@ -192,8 +192,17 @@ public class Launcher extends Activity {
         return mi.totalMem > 0L && mi.totalMem <= (9L << 30);
     }
 
-    private String defaultPreset() { return isLowRamDevice() ? "low" : "balanced"; }
+    private String defaultPreset() { return "balanced"; }
     private int defaultFps() { return isLowRamDevice() ? 30 : 60; }
+    private String defaultRes() {
+        if (!isLowRamDevice()) return "720";
+        android.util.DisplayMetrics dm = new android.util.DisplayMetrics();
+        getWindowManager().getDefaultDisplay().getRealMetrics(dm);
+        int maxDim = Math.max(dm.widthPixels, dm.heightPixels);
+        if (maxDim >= 2400) return "1080";
+        if (maxDim >= 1600) return "900";
+        return "720";
+    }
 
     private void updateSettingButtons() {
         SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
@@ -204,10 +213,11 @@ public class Launcher extends Activity {
         else if ("high".equals(preset)) pStr = R.string.preset_high;
         presetBtn.setText(getString(R.string.setting_preset, getString(pStr)));
 
-        String res = p.getString(PREF_RES, "720");
+        String res = p.getString(PREF_RES, defaultRes());
         int resStr = R.string.res_720p;
         if ("540".equals(res)) resStr = R.string.res_540p;
         else if ("900".equals(res)) resStr = R.string.res_900p;
+        else if ("1080".equals(res)) resStr = R.string.res_1080p;
         else if ("native".equals(res)) resStr = R.string.res_native;
         resBtn.setText(getString(R.string.setting_res, getString(resStr)));
 
@@ -274,6 +284,8 @@ public class Launcher extends Activity {
         File u = userDir(this);
         long bytes = dirSize(jitCacheDir(this))
                 + dirSize(new File(u, "dxvk_cache"))
+                + dirSize(new File(u, "mesa_cache"))
+                + dirSize(new File(getCacheDir(), "mesa_cache"))
                 + dirSize(new File(u, "app_process64.dxvk-cache"))
                 + dirSize(new File(u, "vk_pipeline.cache"));
         String sz = bytes <= 0L
@@ -294,17 +306,23 @@ public class Launcher extends Activity {
         }
     }
 
-    private void copyRuntimeLog() {
+    private void appendDiagnosticHeader(StringBuilder sb) {
         SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
-        StringBuilder sb = new StringBuilder();
         sb.append("=== Resident Evil 2 Android Diagnostic Header ===\n");
+        boolean hasAot = Re2Activity.hasBundledAot(this);
         sb.append("App: v").append(BuildConfig.VERSION_NAME)
           .append(" (code ").append(BuildConfig.VERSION_CODE)
-          .append(BuildConfig.LAZY_JIT ? ", Lazy JIT re2jit-v4" : ", AOT").append(")\n");
+          .append(hasAot ? ", ARM64 AOT + Lazy JIT re2jit-v4" : (BuildConfig.LAZY_JIT ? ", Lazy JIT re2jit-v4" : ", AOT")).append(")\n");
         sb.append("Device: ").append(Build.MANUFACTURER).append(' ').append(Build.MODEL)
-          .append(" (Android ").append(Build.VERSION.RELEASE).append(" / API ").append(Build.VERSION.SDK_INT).append(")\n");
-        sb.append("Launcher Settings: res=").append(p.getString(PREF_RES, "720"))
+          .append(" (Android ").append(Build.VERSION.RELEASE).append(" / API ").append(Build.VERSION.SDK_INT);
+        if (Build.VERSION.SDK_INT >= 31 && Build.SOC_MODEL != null && !Build.SOC_MODEL.isEmpty()) {
+            sb.append(" / SoC ").append(Build.SOC_MODEL);
+        }
+        sb.append(")\n");
+        sb.append("Launcher Settings: res=").append(p.getString(PREF_RES, defaultRes()))
           .append(" aspect=").append(p.getString(PREF_ASPECT, "full"))
+          .append(" interlaced=").append(p.getString(PREF_INTERLACED, "auto"))
+          .append(" gpuprof=").append(p.getBoolean(PREF_GPU_PROF, false))
           .append(" preset=").append(p.getString(PREF_PRESET, defaultPreset()))
           .append(" fps=").append(p.getInt(PREF_FPS, defaultFps()))
           .append(" driver=").append(p.getString(VulkanDriverManager.PREF_DRIVER_MODE, "auto"))
@@ -319,33 +337,55 @@ public class Launcher extends Activity {
             sb.append("Custom Vulkan Driver: ").append(cd.name).append(" (").append(cd.dirPath).append('/').append(cd.libName).append(")\n");
         }
         String lastDiag = readSmallFile(new File(userDir(this), "last_diag.txt"));
-        if (!lastDiag.isEmpty()) sb.append(lastDiag).append('\n');
+        if (!lastDiag.isEmpty()) {
+            sb.append(lastDiag).append('\n');
+        } else {
+            String gpuModel = readSmallFile(new File("/sys/class/kgsl/kgsl-3d0/gpu_model"));
+            if (!gpuModel.isEmpty()) sb.append("GPU: ").append(gpuModel).append('\n');
+        }
         sb.append("GameDir: ").append(gameDir(this).getAbsolutePath()).append('\n');
         sb.append("=================================================\n");
+    }
 
+    private void appendTailFiltered(StringBuilder sb, File f, long maxBytes, String tag) {
+        if (!f.isFile()) { sb.append("(not present)\n"); return; }
+        long len = f.length();
+        if (len <= 0L) { sb.append("(empty)\n"); return; }
+        try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(f, "r")) {
+            int cap = (int) Math.min(len, maxBytes);
+            if (len > cap) {
+                raf.seek(len - cap);
+                sb.append("[").append(tag).append("] truncated first ").append((len - cap) / 1024L).append(" KB of ").append(f.getName()).append('\n');
+            }
+            byte[] buf = new byte[cap];
+            raf.readFully(buf);
+            String text = new String(buf, StandardCharsets.UTF_8);
+            String[] lines = text.split("\n");
+            int start = len > cap && lines.length > 1 ? 1 : 0;
+            int suppressed = 0;
+            for (int i = start; i < lines.length; i++) {
+                String line = lines[i];
+                /* Collapse repetitive teardown/DXGI query spam so real errors stay visible */
+                if (line.contains("Unknown interface query") || line.contains("DeleteCriticalSection")
+                        || line.contains("VirtualFree") || line.startsWith("warn:  hp: fence sync")) {
+                    suppressed++;
+                    continue;
+                }
+                sb.append(line).append('\n');
+            }
+            if (suppressed > 0) sb.append("[").append(tag).append("] filtered ").append(suppressed).append(" noisy lines\n");
+        } catch (Exception e) {
+            sb.append("[").append(tag).append("] read error (").append(f.getName()).append("): ").append(e.getMessage()).append('\n');
+        }
+    }
+
+    private void copyRuntimeLog() {
+        StringBuilder sb = new StringBuilder();
+        appendDiagnosticHeader(sb);
         File logFile = new File(userDir(this), "runtime.log");
         boolean hasLog = logFile.isFile() && logFile.length() > 0L;
         if (hasLog) {
-            try (FileInputStream fis = new FileInputStream(logFile)) {
-                long len = logFile.length();
-                int max = 256 * 1024;
-                if (len > max) fis.skip(len - max);
-                BufferedReader br = new BufferedReader(new InputStreamReader(fis, StandardCharsets.UTF_8));
-                String line;
-                int suppressed = 0;
-                while ((line = br.readLine()) != null) {
-                    /* Collapse repetitive teardown/DXGI query spam so real errors stay visible */
-                    if (line.contains("Unknown interface query") || line.contains("DeleteCriticalSection")
-                            || line.contains("VirtualFree") || line.startsWith("warn:  hp: fence sync")) {
-                        suppressed++;
-                        continue;
-                    }
-                    sb.append(line).append('\n');
-                }
-                if (suppressed > 0) sb.append("[copy-log] filtered ").append(suppressed).append(" noisy lines\n");
-            } catch (Exception e) {
-                sb.append("[copy-log] read error: ").append(e.getMessage()).append('\n');
-            }
+            appendTailFiltered(sb, logFile, 256L * 1024L, "copy-log");
         }
         File errFile = new File(userDir(this), "stderr.log");
         if (errFile.isFile() && errFile.length() > 0L) {
@@ -360,6 +400,66 @@ public class Launcher extends Activity {
             cm.setPrimaryClip(ClipData.newPlainText("re2-runtime.log", out));
             if (hasLog) status.setText(getString(R.string.status_log_copied, Math.max(1, out.length() / 1024)));
             else status.setText(R.string.status_log_empty);
+        }
+    }
+
+    private String buildExportLog() {
+        StringBuilder sb = new StringBuilder(65536);
+        appendDiagnosticHeader(sb);
+        File u = userDir(this);
+        sb.append("\n=== runtime.log ===\n");
+        appendTailFiltered(sb, new File(u, "runtime.log"), 2L * 1024L * 1024L, "export-log");
+
+        File errFile = new File(u, "stderr.log");
+        if (errFile.isFile() && errFile.length() > 0L) {
+            sb.append("\n=== stderr.log ===\n");
+            appendTailFiltered(sb, errFile, 512L * 1024L, "export-log");
+        }
+
+        File[] extras = u.listFiles((dir, name) -> {
+            String lo = name.toLowerCase(Locale.US);
+            return lo.startsWith("crash") || lo.startsWith("stopdump") || lo.startsWith("port-last-trap")
+                    || lo.endsWith("_d3d11.log") || lo.endsWith(".dmp.txt");
+        });
+        if (extras != null && extras.length > 0) {
+            java.util.Arrays.sort(extras, (a, b) -> Long.compare(b.lastModified(), a.lastModified()));
+            int count = Math.min(extras.length, 4);
+            for (int i = 0; i < count; i++) {
+                if (!extras[i].isFile() || extras[i].length() <= 0L) continue;
+                sb.append("\n=== ").append(extras[i].getName()).append(" ===\n");
+                appendTailFiltered(sb, extras[i], 256L * 1024L, "export-log");
+            }
+        }
+
+        sb.append("\n=== logcat (recent process lines) ===\n");
+        try {
+            Process proc = new ProcessBuilder("logcat", "-d", "-t", "200", "--pid=" + android.os.Process.myPid())
+                    .redirectErrorStream(true).start();
+            try (BufferedReader br = new BufferedReader(new InputStreamReader(proc.getInputStream(), StandardCharsets.UTF_8))) {
+                String line;
+                int totalChars = 0;
+                while ((line = br.readLine()) != null && totalChars < 65536) {
+                    sb.append(line).append('\n');
+                    totalChars += line.length() + 1;
+                }
+            }
+            proc.destroy();
+        } catch (Exception e) {
+            sb.append("(logcat unavailable: ").append(e.getMessage()).append(")\n");
+        }
+        return sb.toString();
+    }
+
+    private void exportRuntimeLog() {
+        String ts = new java.text.SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new java.util.Date());
+        Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("text/plain");
+        i.putExtra(Intent.EXTRA_TITLE, "re2-log-" + ts + ".txt");
+        try {
+            startActivityForResult(i, EXPORT_LOG);
+        } catch (Exception e) {
+            status.setText(getString(R.string.status_log_export_failed, String.valueOf(e.getMessage())));
         }
     }
 
@@ -387,7 +487,7 @@ public class Launcher extends Activity {
         col.addView(title);
 
         TextView sub = new TextView(this);
-        sub.setText(getString(BuildConfig.LAZY_JIT ? R.string.subtitle_lazy : R.string.subtitle_aot, BuildConfig.VERSION_NAME));
+        sub.setText(getString((!BuildConfig.LAZY_JIT || Re2Activity.hasBundledAot(this)) ? R.string.subtitle_aot : R.string.subtitle_lazy, BuildConfig.VERSION_NAME));
         sub.setTextColor(Color.rgb(182, 174, 170));
         sub.setPadding(0, 0, 0, dp(14));
         col.addView(sub);
@@ -441,8 +541,8 @@ public class Launcher extends Activity {
         resBtn = new Button(this);
         resBtn.setOnClickListener(v -> {
             SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
-            String cur = p.getString(PREF_RES, "720");
-            String next = "720".equals(cur) ? "900" : "900".equals(cur) ? "native" : "native".equals(cur) ? "540" : "720";
+            String cur = p.getString(PREF_RES, defaultRes());
+            String next = "720".equals(cur) ? "900" : "900".equals(cur) ? "1080" : "1080".equals(cur) ? "native" : "native".equals(cur) ? "540" : "720";
             p.edit().putString(PREF_RES, next).apply();
             updateSettingButtons();
         });
@@ -582,6 +682,8 @@ public class Launcher extends Activity {
                 File u = userDir(this);
                 deleteRecursive(jitCacheDir(this));
                 deleteRecursive(new File(u, "dxvk_cache"));
+                deleteRecursive(new File(u, "mesa_cache"));
+                deleteRecursive(new File(getCacheDir(), "mesa_cache"));
                 new File(u, "app_process64.dxvk-cache").delete();
                 new File(u, "vk_pipeline.cache").delete();
                 updateJitCacheButton();
@@ -594,6 +696,10 @@ public class Launcher extends Activity {
         copyLogBtn.setText(R.string.btn_copy_log);
         copyLogBtn.setOnClickListener(v -> copyRuntimeLog());
         toolsRow.addView(copyLogBtn, wp);
+        exportLogBtn = new Button(this);
+        exportLogBtn.setText(R.string.btn_export_log);
+        exportLogBtn.setOnClickListener(v -> exportRuntimeLog());
+        toolsRow.addView(exportLogBtn, wp);
         col.addView(toolsRow);
 
         helpView = new TextView(this);
@@ -698,7 +804,7 @@ public class Launcher extends Activity {
         i.putExtra("game_dir", gameDir(this).getAbsolutePath());
         i.putExtra("user_dir", userDir(this).getAbsolutePath());
         i.putExtra("save_dir", saveDir(this).getAbsolutePath());
-        i.putExtra("res_mode", p.getString(PREF_RES, "720"));
+        i.putExtra("res_mode", p.getString(PREF_RES, defaultRes()));
         i.putExtra("gfx_preset", p.getString(PREF_PRESET, defaultPreset()));
         i.putExtra("fps_cap", p.getInt(PREF_FPS, defaultFps()));
         i.putExtra("touch_mode", p.getString(PREF_TOUCH, "auto"));
@@ -744,6 +850,24 @@ public class Launcher extends Activity {
 
     @Override protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
+        if (req == EXPORT_LOG && res == RESULT_OK && data != null && data.getData() != null) {
+            Uri uri = data.getData();
+            new Thread(() -> {
+                try {
+                    byte[] payload = buildExportLog().getBytes(StandardCharsets.UTF_8);
+                    try (java.io.OutputStream os = getContentResolver().openOutputStream(uri, "wt")) {
+                        if (os == null) throw new java.io.IOException("openOutputStream returned null");
+                        os.write(payload);
+                        os.flush();
+                    }
+                    int kb = Math.max(1, (payload.length + 1023) / 1024);
+                    ui.post(() -> status.setText(getString(R.string.status_log_exported, kb)));
+                } catch (Exception e) {
+                    ui.post(() -> status.setText(getString(R.string.status_log_export_failed, String.valueOf(e.getMessage()))));
+                }
+            }, "log-export").start();
+            return;
+        }
         if (req == PICK_DRIVER && res == RESULT_OK && data != null && data.getData() != null) {
             Uri uri = data.getData();
             new Thread(() -> {

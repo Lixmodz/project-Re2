@@ -486,7 +486,7 @@ int es3_eh_throw(CPU *c, uint64_t ret_pc, uint64_t obj, uint64_t throw_info)
             c->rip = cont;
             es3_cs_depth_set(f->cs_depth);
             eh_top = f;
-            longjmp(*f->jb, 1);
+            _longjmp(*f->jb, 1);
         }
         if (!unwind_one(c, &pc, &establisher)) {
             /* out of a catch funclet: continue in its parent frame */

@@ -1415,7 +1415,7 @@ static void *thread_main(void *arg)
     t_thr = t;
     w64_preset_tid = t->tid;
     CPU *c = w64_cpu();          /* guest stack, TEB, TLS, DLL_THREAD_ATTACH callbacks */
-    if (!setjmp(t->exit_jb)) {
+    if (!_setjmp(t->exit_jb)) {
         uint64_t r = w64_call(c, t->start, 1, t->param);
         t->exit_code = (uint32_t)r;
     }
@@ -1542,6 +1542,10 @@ static void CreateSymbolicLinkW_(CPU *c) { w64_set_last_error(1314); RET(0); }
 static pthread_mutex_t g_woa_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_woa_cv = PTHREAD_COND_INITIALIZER;
 static int g_woa_slow_waiters;
+static _Atomic uint32_t g_woa_fast_waiters[64];
+static inline unsigned woa_bucket(const void *addr) {
+    return (unsigned)(((uintptr_t)addr >> 2) * 2654435761u >> 26) & 63u;
+}
 static long futex_op(void *addr, int op, uint32_t val, const struct timespec *ts)
 {
     return syscall(SYS_futex, addr, op | FUTEX_PRIVATE_FLAG, val, ts, NULL, 0);
@@ -1557,7 +1561,14 @@ static void WaitOnAddress_(CPU *c)
         uint32_t expect; memcpy(&expect, cmp, 4);
         struct timespec ts, *tp = NULL;
         if (ms != 0xFFFFFFFFu) { ts.tv_sec = ms / 1000; ts.tv_nsec = (long)(ms % 1000) * 1000000; tp = &ts; }
+        unsigned b = woa_bucket(addr);
+        atomic_fetch_add_explicit(&g_woa_fast_waiters[b], 1, memory_order_seq_cst);
+        if (memcmp(addr, cmp, n)) {
+            atomic_fetch_sub_explicit(&g_woa_fast_waiters[b], 1, memory_order_relaxed);
+            RET(1);
+        }
         long r = futex_op((void *)addr, FUTEX_WAIT, expect, tp);
+        atomic_fetch_sub_explicit(&g_woa_fast_waiters[b], 1, memory_order_relaxed);
         if (r < 0 && errno == ETIMEDOUT) { w64_set_last_error(1460 /* ERROR_TIMEOUT */); RET(0); }
         RET(1);                                   /* woken, value changed (EAGAIN) or signal */
     }
@@ -1576,7 +1587,11 @@ static void WaitOnAddress_(CPU *c)
 }
 static void wake_by_address(const void *addr, int all)
 {
-    if (!((uintptr_t)addr & 3)) futex_op((void *)addr, FUTEX_WAKE, all ? 0x7FFFFFFF : 1, NULL);
+    if (!((uintptr_t)addr & 3)) {
+        atomic_thread_fence(memory_order_seq_cst);
+        if (__builtin_expect(atomic_load_explicit(&g_woa_fast_waiters[woa_bucket(addr)], memory_order_relaxed) != 0, 0))
+            futex_op((void *)addr, FUTEX_WAKE, all ? 0x7FFFFFFF : 1, NULL);
+    }
     if (__atomic_load_n(&g_woa_slow_waiters, __ATOMIC_RELAXED)) {
         pthread_mutex_lock(&g_woa_mu); pthread_cond_broadcast(&g_woa_cv); pthread_mutex_unlock(&g_woa_mu);
     }
@@ -1644,13 +1659,13 @@ static void DuplicateHandle_(CPU *c)
 
 static void ExitThread_(CPU *c)
 {
-    if (t_thr) { t_thr->exit_code = AU(0); longjmp(t_thr->exit_jb, 1); }
+    if (t_thr) { t_thr->exit_code = AU(0); _longjmp(t_thr->exit_jb, 1); }
     w64_log("ExitThread on a thread not created by CreateThread");
     pthread_exit(NULL);
 }
 static void FreeLibraryAndExitThread_(CPU *c)
 {
-    if (t_thr) { t_thr->exit_code = AU(1); longjmp(t_thr->exit_jb, 1); }
+    if (t_thr) { t_thr->exit_code = AU(1); _longjmp(t_thr->exit_jb, 1); }
     pthread_exit(NULL);
 }
 static void GetExitCodeThread_(CPU *c)

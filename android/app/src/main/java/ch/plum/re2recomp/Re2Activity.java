@@ -15,6 +15,8 @@ import android.widget.RelativeLayout;
 import org.libsdl.app.SDLActivity;
 
 import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
 
 /**
  * Runs Resident Evil 2 / Biohazard RE:2 via Clean-Room Cranelift Lazy JIT:
@@ -29,12 +31,57 @@ public class Re2Activity extends SDLActivity {
         return new String[] { "SDL3", "main" };
     }
 
+    static boolean hasBundledAot(android.content.Context ctx) {
+        try {
+            String[] list = ctx.getAssets().list("aot");
+            if (list != null) {
+                for (String f : list) {
+                    if (f != null && f.endsWith(".bin")) return true;
+                }
+            }
+        } catch (Throwable ignored) { }
+        return false;
+    }
+
+    static void seedBundledAotCache(android.content.Context ctx, File cacheDir) {
+        if (ctx == null || cacheDir == null) return;
+        try {
+            String[] list = ctx.getAssets().list("aot");
+            if (list == null || list.length == 0) return;
+            if (!cacheDir.exists()) cacheDir.mkdirs();
+            byte[] buf = new byte[262144];
+            for (String name : list) {
+                if (name == null || !name.endsWith(".bin")) continue;
+                File out = new File(cacheDir, name);
+                long assetLen = -1;
+                try (android.content.res.AssetFileDescriptor afd = ctx.getAssets().openFd("aot/" + name)) {
+                    assetLen = afd.getLength();
+                } catch (Throwable ignored) { }
+                if (out.exists() && assetLen > 0 && out.length() >= assetLen) continue;
+                File tmp = new File(cacheDir, name + ".tmp");
+                try (InputStream is = ctx.getAssets().open("aot/" + name);
+                     FileOutputStream fos = new FileOutputStream(tmp)) {
+                    int n;
+                    while ((n = is.read(buf)) > 0) fos.write(buf, 0, n);
+                }
+                if (out.exists()) out.delete();
+                if (tmp.renameTo(out)) {
+                    Log.i("RE2Recomp", "Seeded bundled ARM64 AOT bundle: " + out.getName() + " (" + (out.length() >> 20) + " MiB)");
+                }
+            }
+        } catch (Throwable t) {
+            Log.w("RE2Recomp", "seedBundledAotCache failed: " + t);
+        }
+    }
+
     @Override protected String[] getArguments() {
         String g = getIntent() != null ? getIntent().getStringExtra("game_dir") : null;
         String u = getIntent() != null ? getIntent().getStringExtra("user_dir") : null;
+        String userPath = u != null ? u : Launcher.userDir(this).getAbsolutePath();
+        seedBundledAotCache(this, new File(userPath, "jit_cache"));
         return new String[] {
             g != null ? g : Launcher.gameDir(this).getAbsolutePath(),
-            u != null ? u : Launcher.userDir(this).getAbsolutePath()
+            userPath
         };
     }
 
@@ -113,6 +160,9 @@ public class Re2Activity extends SDLActivity {
         File vkTmp = new File(getCacheDir(), "adrenotools");
         vkTmp.mkdirs();
         nativeSetenv("RE2_VK_TEMP_DIR", vkTmp.getAbsolutePath());
+        File mesaCache = new File(getCacheDir(), "mesa_cache");
+        mesaCache.mkdirs();
+        nativeSetenv("RE2_MESA_CACHE_DIR", mesaCache.getAbsolutePath());
         String vkMode = (in != null && in.hasExtra("vk_driver")) ? in.getStringExtra("vk_driver") : null;
         if ("custom".equals(vkMode)) {
             nativeSetenv("RE2_VK_DRIVER", "custom");
@@ -160,23 +210,28 @@ public class Re2Activity extends SDLActivity {
         }
 
         if (!"native".equals(resMode) || forceAspect) {
-            int maxW = "540".equals(resMode) ? 960 : "900".equals(resMode) ? 1600 : "native".equals(resMode) ? viewW : 1280;
+            int maxW = "540".equals(resMode) ? 960 : "900".equals(resMode) ? 1600 : "1080".equals(resMode) ? 1920 : "native".equals(resMode) ? viewW : 1280;
             if ("4_3".equals(aspectMode) && !"native".equals(resMode)) {
-                maxW = "540".equals(resMode) ? 800 : "900".equals(resMode) ? 1200 : 960;
+                maxW = "540".equals(resMode) ? 800 : "900".equals(resMode) ? 1200 : "1080".equals(resMode) ? 1440 : 960;
             }
             int sw = Math.min(viewW, maxW);
-            sw = Math.max(640, (sw / 16) * 16);
-            int sh = Math.max(360, Math.round((float) sw * viewH / viewW / 16f) * 16);
+            sw = Math.max(640, (sw / 4) * 4);
+            int sh = Math.max(360, Math.round((float) sw * viewH / viewW / 4f) * 4);
             if ("16_9".equals(aspectMode)) {
-                if (sw == 1280) sh = 720;
-                else if (sw == 960) sh = 540;
+                if (sw == 1920) sh = 1080;
                 else if (sw == 1600) sh = 900;
+                else if (sw == 1280) sh = 720;
+                else if (sw == 960) sh = 540;
             } else if ("16_10".equals(aspectMode)) {
-                if (sw == 1280) sh = 800;
+                if (sw == 1920) sh = 1200;
+                else if (sw == 1600) sh = 1000;
+                else if (sw == 1280) sh = 800;
                 else if (sw == 960) sh = 600;
             } else if ("4_3".equals(aspectMode)) {
-                if (sw == 800) sh = 600;
+                if (sw == 1440) sh = 1080;
+                else if (sw == 1200) sh = 900;
                 else if (sw == 960) sh = 720;
+                else if (sw == 800) sh = 600;
             }
             Log.i("RE2Recomp", "render surface " + sw + "x" + sh + " aspect=" + aspectMode + " view=" + viewW + "x" + viewH + " (display " + dispW + "x" + dispH + ")");
             mSurface.getHolder().setFixedSize(sw, sh);

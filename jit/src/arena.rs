@@ -7,7 +7,7 @@ use std::ptr;
 use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 use std::sync::Mutex;
 
-const CACHE_SLOTS: usize = 1 << 18; // 262,144 slots (~4 MiB)
+const CACHE_SLOTS: usize = 1 << 19; // 524,288 slots (~8 MiB, holds full 314k-function RE2 AOT bundle)
 const CACHE_MASK: usize = CACHE_SLOTS - 1;
 const L1_SLOTS: usize = 1024; // 16 KiB per-thread direct-mapped L1d cache
 const L1_MASK: usize = L1_SLOTS - 1;
@@ -56,7 +56,7 @@ impl CodeTable {
 
     #[inline(always)]
     fn hash(target: u64) -> usize {
-        ((target.wrapping_mul(0x9E37_79B9_7F4A_7C15)) >> 46) as usize & CACHE_MASK
+        ((target.wrapping_mul(0x9E37_79B9_7F4A_7C15)) >> 45) as usize & CACHE_MASK
     }
 
     #[inline(always)]
@@ -266,6 +266,70 @@ impl WxArena {
         clear_icache(dst, code.len());
         slab.used = end_off;
         Ok(dst)
+    }
+
+    /// Batch-emit many compiled functions at startup (single RW -> RX mprotect per 4 MiB slab).
+    /// Eliminates hundreds of thousands of mprotect syscalls when loading large AOT bundles.
+    pub fn emit_batch(&self, slices: &[&[u8]]) -> Result<Vec<*const u8>, String> {
+        let mut out = Vec::with_capacity(slices.len());
+        if slices.is_empty() {
+            return Ok(out);
+        }
+        let mut slabs = self.slabs.lock().unwrap();
+        let mut idx = 0usize;
+        while idx < slices.len() {
+            let first_need = (slices[idx].len() + 15) & !15;
+            if first_need == 0 {
+                return Err("empty machine code in batch".into());
+            }
+            let has_room = slabs
+                .last()
+                .map(|s| s.used + first_need <= s.len)
+                .unwrap_or(false);
+            if !has_room {
+                let slab = self.alloc_slab(first_need)?;
+                slabs.push(slab);
+            }
+            let slab = slabs.last_mut().unwrap();
+            let batch_start = slab.used;
+            let mut cursor = batch_start;
+            let mut end_idx = idx;
+            while end_idx < slices.len() {
+                let need = (slices[end_idx].len() + 15) & !15;
+                if need == 0 || cursor + need > slab.len {
+                    break;
+                }
+                cursor += need;
+                end_idx += 1;
+            }
+            let page_start = batch_start & !(self.page_size - 1);
+            let page_end = (cursor + self.page_size - 1) & !(self.page_size - 1);
+            let prot_ptr = unsafe { slab.base.add(page_start) };
+            let prot_len = page_end - page_start;
+            if unsafe { libc::mprotect(prot_ptr as *mut _, prot_len, libc::PROT_READ | libc::PROT_WRITE) } != 0 {
+                return Err("batch mprotect RW failed".into());
+            }
+            let mut off = batch_start;
+            for code in &slices[idx..end_idx] {
+                let need = (code.len() + 15) & !15;
+                let dst = unsafe { slab.base.add(off) };
+                unsafe {
+                    ptr::copy_nonoverlapping(code.as_ptr(), dst, code.len());
+                    if need > code.len() {
+                        ptr::write_bytes(dst.add(code.len()), 0, need - code.len());
+                    }
+                }
+                out.push(dst as *const u8);
+                off += need;
+            }
+            if unsafe { libc::mprotect(prot_ptr as *mut _, prot_len, libc::PROT_READ | libc::PROT_EXEC) } != 0 {
+                return Err("batch mprotect RX failed".into());
+            }
+            clear_icache(unsafe { slab.base.add(batch_start) }, cursor - batch_start);
+            slab.used = cursor;
+            idx = end_idx;
+        }
+        Ok(out)
     }
 
     /// Concurrent-safe W^X emit for multi-threaded Unity runtime: always starts on an

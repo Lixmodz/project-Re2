@@ -1166,7 +1166,11 @@ replace("src/d3d11/d3d11_context_imm.cpp",
         "    D3D11DeviceContext::UpdateSubresource1(")
 
 # 1b) Optional FlushImplicit interval override (HP_DXVK_FLUSH_US; default stays MinFlushIntervalUs=750
-# because larger intervals lower KGSL gpu_busy below msm-adreno-tz ramp thresholds on Adreno 730 Turnip).
+# because larger intervals lower KGSL gpu_busy below msm-adreno-tz ramp thresholds on Adreno 730 Turnip)
+# + Render-Pass-Aware Implicit Flush (HP_DXVK_RP_SAFE_FLUSH, default 1 on Android with TBDR_OPT):
+# never splits an active render pass (e.g. 527-draw 4-MRT G-buffer or 270-draw shadow map) on a
+# 750 us timer heuristic; defers the submit until the natural end of the active render pass (next
+# RT switch or compute dispatch), eliminating mid-G-buffer GMEM spills while keeping GPU 99% fed.
 replace("src/d3d11/d3d11_context_imm.cpp",
         "      uint32_t delay = MinFlushIntervalUs\n"
         "                     + IncFlushIntervalUs * pending;\n",
@@ -1178,6 +1182,28 @@ replace("src/d3d11/d3d11_context_imm.cpp",
         "      uint32_t baseUs = uint32_t(hpFlushUs > 0 ? hpFlushUs : int(MinFlushIntervalUs));\n"
         "      uint32_t incUs  = baseUs > MinFlushIntervalUs ? (baseUs / 3) : uint32_t(IncFlushIntervalUs);\n"
         "      uint32_t delay  = baseUs + incUs * pending;\n")
+replace("src/d3d11/d3d11_context_imm.cpp",
+        "      // Prevent flushing too often in short intervals.\n"
+        "      if (now - m_lastFlush >= std::chrono::microseconds(delay))\n"
+        "        Flush();\n",
+        "      // Prevent flushing too often in short intervals.\n"
+        "      if (now - m_lastFlush >= std::chrono::microseconds(delay)) {\n"
+        "        static int rpSafe = -1;\n"
+        "        if (rpSafe < 0) {\n"
+        "          const char* e = getenv(\"HP_DXVK_RP_SAFE_FLUSH\");\n"
+        "          const char* t = getenv(\"HP_DXVK_TBDR_OPT\");\n"
+        "#ifdef __ANDROID__\n"
+        "          int tbdr = (t && *t) ? atoi(t) : 1;\n"
+        "          rpSafe = (e && *e) ? atoi(e) : tbdr;\n"
+        "#else\n"
+        "          rpSafe = (e && *e) ? atoi(e) : 0;\n"
+        "#endif\n"
+        "        }\n"
+        "        if (rpSafe > 0)\n"
+        "          HpFlushImplicit();\n"
+        "        else\n"
+        "          Flush();\n"
+        "      }\n")
 
 # 2) Disable robustBufferAccess / robustBufferAccess2 / robustImageAccess2 on Android by default
 # (keeps nullDescriptor = VK_TRUE for D3D11 safety; HP_DXVK_NO_ROBUST=0 re-enables bounds checks).
@@ -1285,12 +1311,16 @@ replace("src/dxvk/dxvk_renderpass.cpp",
         "      desc.stencilStoreOp = VK_ATTACHMENT_STORE_OP_STORE;\n",
         "      static int tbdrStore = -1;\n"
         "      if (tbdrStore < 0) { const char* e = getenv(\"HP_DXVK_TBDR_OPT\"); tbdrStore = (e && *e) ? atoi(e) : 1; }\n"
-        "      bool roDepth = m_hasStoreOpNone && tbdrStore > 0\n"
-        "                  && m_format.depth.layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;\n"
+        "      bool roD = m_hasStoreOpNone && tbdrStore > 0\n"
+        "              && (m_format.depth.layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL\n"
+        "               || m_format.depth.layout == VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_STENCIL_ATTACHMENT_OPTIMAL);\n"
+        "      bool roS = m_hasStoreOpNone && tbdrStore > 0\n"
+        "              && (m_format.depth.layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL\n"
+        "               || m_format.depth.layout == VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_STENCIL_READ_ONLY_OPTIMAL);\n"
         "      desc.loadOp         = ops.depthOps.loadOpD;\n"
-        "      desc.storeOp        = roDepth ? VK_ATTACHMENT_STORE_OP_NONE_QCOM : VK_ATTACHMENT_STORE_OP_STORE;\n"
+        "      desc.storeOp        = roD ? VK_ATTACHMENT_STORE_OP_NONE_QCOM : VK_ATTACHMENT_STORE_OP_STORE;\n"
         "      desc.stencilLoadOp  = ops.depthOps.loadOpS;\n"
-        "      desc.stencilStoreOp = roDepth ? VK_ATTACHMENT_STORE_OP_NONE_QCOM : VK_ATTACHMENT_STORE_OP_STORE;\n")
+        "      desc.stencilStoreOp = roS ? VK_ATTACHMENT_STORE_OP_NONE_QCOM : VK_ATTACHMENT_STORE_OP_STORE;\n")
 replace("src/dxvk/dxvk_renderpass.cpp",
         "  DxvkRenderPassPool::DxvkRenderPassPool(const DxvkDevice* device)\n"
         "  : m_vkd(device->vkd()) {\n"
@@ -1364,11 +1394,31 @@ replace("src/dxvk/dxvk_renderpass.cpp",
         "        ops.barrier.dstAccess, 0 };\n"
         "    }")
 
-# 5) TBDR Full-Screen Opaque Overwrite LOAD_OP_DONT_CARE (HP_DXVK_TBDR_OPT, default 1 on Android)
-#    When the first draw of a fresh render pass is a bufferless SV_VertexID full-screen pass
-#    (Draw(3,1) / Draw(4,1) with 0 vertex bindings, depth/stencil tests OFF, FS has no discard,
-#    full-RT viewport & scissor), any non-blended color target whose channels are fully written
-#    by FS cannot preserve prior pixels -> upgrade LOAD_OP_LOAD to LOAD_OP_DONT_CARE (skip GMEM load).
+# 5) TBDR Full-Screen Opaque Overwrite LOAD_OP_DONT_CARE + Selective Deferred Clear Flushing
+#    (HP_DXVK_TBDR_OPT, default 1 on Android):
+#    (a) Fullscreen overwrite: checks fresh framebuffer BEFORE updateFramebuffer() runs (fixes
+#        the earlier bug where GpRenderPassBound of pass N blocked pass N+1!), supports both
+#        Draw(3/4/6) and DrawIndexed(3/4/6) with 0 vertex bindings, triangle list/strip, allows
+#        depthTest=ALWAYS, and matches colorWriteMask against each VkFormat's actual channel mask
+#        (R=0x1, RG=0x3, RGB/B10G11R11=0x7, RGBA=0xF).
+#    (b) Selective m_deferredClears: compute dispatches (commitComputeState), unrelated SRV binds
+#        (prepareImage), and depth prepasses (flushClears(true)) no longer flush unrelated pending
+#        RT clears (like G-buffer MRTs) into standalone 0-draw RAM-write passes; those clears stay
+#        deferred until their own render pass opens with hardware GMEM LOAD_OP_CLEAR.
+#    (c) Silence per-frame D3D11 CopyImage texel-size FUSE logging storm (log once per format pair).
+replace("src/d3d11/d3d11_context.cpp",
+        "    if (dstFormatInfo->elementSize != srcFormatInfo->elementSize) {\n"
+        "      Logger::err(\"D3D11: CopyImage: Incompatible texel size\");\n"
+        "      return;\n"
+        "    }\n",
+        "    if (dstFormatInfo->elementSize != srcFormatInfo->elementSize) {\n"
+        "      static std::atomic<uint32_t> s_copyLogCount{0};\n"
+        "      if (s_copyLogCount.fetch_add(1, std::memory_order_relaxed) < 8)\n"
+        "        Logger::warn(str::format(\"D3D11: CopyImage: Incompatible texel size (src fmt=\",\n"
+        "          int(pSrcTexture->GetPackedFormat()), \" sz=\", srcFormatInfo->elementSize,\n"
+        "          \" -> dst fmt=\", int(pDstTexture->GetPackedFormat()), \" sz=\", dstFormatInfo->elementSize, \")\"));\n"
+        "      return;\n"
+        "    }\n")
 replace("src/dxvk/dxvk_shader.h",
         "    ExportsViewportIndexLayerFromVertexStage,\n  };",
         "    ExportsViewportIndexLayerFromVertexStage,\n    HasDiscard,\n  };")
@@ -1377,6 +1427,14 @@ replace("src/dxvk/dxvk_shader.cpp",
         "      if (ins.opCode() == spv::OpKill || ins.opCode() == spv::OpDemoteToHelperInvocationEXT)\n"
         "        m_flags.set(DxvkShaderFlag::HasDiscard);\n\n"
         "      if (ins.opCode() == spv::OpCapability) {\n")
+replace("src/dxvk/dxvk_context.h",
+        "    void flushClears(\n"
+        "            bool                      useRenderPass);\n",
+        "    void flushClears(\n"
+        "            bool                      useRenderPass);\n\n"
+        "    void hpFlushDeferredClearsForImage(\n"
+        "      const Rc<DxvkImage>&            image,\n"
+        "      const VkImageSubresourceRange&  subresources);\n")
 replace("src/dxvk/dxvk_context.cpp",
         "  void DxvkContext::draw(\n"
         "          uint32_t vertexCount,\n"
@@ -1384,36 +1442,270 @@ replace("src/dxvk/dxvk_context.cpp",
         "          uint32_t firstVertex,\n"
         "          uint32_t firstInstance) {\n"
         "    if (this->commitGraphicsState<false, false>()) {\n",
+        "  static bool hpTbdrOptEnabled() {\n"
+        "    static int on = -1;\n"
+        "    if (on < 0) {\n"
+        "      const char* e = getenv(\"HP_DXVK_TBDR_OPT\");\n"
+        "#ifdef __ANDROID__\n"
+        "      on = (e && *e) ? atoi(e) : 1;\n"
+        "#else\n"
+        "      on = (e && *e) ? atoi(e) : 0;\n"
+        "#endif\n"
+        "    }\n"
+        "    return on > 0;\n"
+        "  }\n\n"
+        "  static uint32_t hpFormatChannelMask(VkFormat fmt) {\n"
+        "    switch (fmt) {\n"
+        "      case VK_FORMAT_R8_UNORM: case VK_FORMAT_R8_SNORM: case VK_FORMAT_R8_UINT: case VK_FORMAT_R8_SINT: case VK_FORMAT_R8_SRGB:\n"
+        "      case VK_FORMAT_R16_UNORM: case VK_FORMAT_R16_SNORM: case VK_FORMAT_R16_UINT: case VK_FORMAT_R16_SINT: case VK_FORMAT_R16_SFLOAT:\n"
+        "      case VK_FORMAT_R32_UINT: case VK_FORMAT_R32_SINT: case VK_FORMAT_R32_SFLOAT:\n"
+        "        return 0x1u;\n"
+        "      case VK_FORMAT_R8G8_UNORM: case VK_FORMAT_R8G8_SNORM: case VK_FORMAT_R8G8_UINT: case VK_FORMAT_R8G8_SINT:\n"
+        "      case VK_FORMAT_R16G16_UNORM: case VK_FORMAT_R16G16_SNORM: case VK_FORMAT_R16G16_UINT: case VK_FORMAT_R16G16_SINT: case VK_FORMAT_R16G16_SFLOAT:\n"
+        "      case VK_FORMAT_R32G32_UINT: case VK_FORMAT_R32G32_SINT: case VK_FORMAT_R32G32_SFLOAT:\n"
+        "        return 0x3u;\n"
+        "      case VK_FORMAT_B10G11R11_UFLOAT_PACK32: case VK_FORMAT_E5B9G9R9_UFLOAT_PACK32:\n"
+        "      case VK_FORMAT_R5G6B5_UNORM_PACK16: case VK_FORMAT_B5G6R5_UNORM_PACK16:\n"
+        "      case VK_FORMAT_R8G8B8_UNORM: case VK_FORMAT_R16G16B16_SFLOAT: case VK_FORMAT_R32G32B32_SFLOAT:\n"
+        "        return 0x7u;\n"
+        "      default:\n"
+        "        return 0xFu;\n"
+        "    }\n"
+        "  }\n\n"
         "  void DxvkContext::draw(\n"
         "          uint32_t vertexCount,\n"
         "          uint32_t instanceCount,\n"
         "          uint32_t firstVertex,\n"
         "          uint32_t firstInstance) {\n"
-        "    m_hpFsOpaqueHint = !m_flags.test(DxvkContextFlag::GpRenderPassBound)\n"
-        "                    && !m_flags.test(DxvkContextFlag::GpRenderPassSuspended)\n"
-        "                    && instanceCount == 1 && (vertexCount == 3 || vertexCount == 4);\n"
+        "    m_hpFsOpaqueHint = instanceCount == 1 && (vertexCount == 3 || vertexCount == 4 || vertexCount == 6);\n"
         "    bool hpOk = this->commitGraphicsState<false, false>();\n"
         "    m_hpFsOpaqueHint = false;\n"
         "    if (hpOk) {\n")
 replace("src/dxvk/dxvk_context.cpp",
+        "  void DxvkContext::drawIndexed(\n"
+        "          uint32_t indexCount,\n"
+        "          uint32_t instanceCount,\n"
+        "          uint32_t firstIndex,\n"
+        "          uint32_t vertexOffset,\n"
+        "          uint32_t firstInstance) {\n"
+        "    if (this->commitGraphicsState<true, false>()) {\n",
+        "  void DxvkContext::drawIndexed(\n"
+        "          uint32_t indexCount,\n"
+        "          uint32_t instanceCount,\n"
+        "          uint32_t firstIndex,\n"
+        "          uint32_t vertexOffset,\n"
+        "          uint32_t firstInstance) {\n"
+        "    m_hpFsOpaqueHint = instanceCount == 1 && (indexCount == 3 || indexCount == 4 || indexCount == 6);\n"
+        "    bool hpOk = this->commitGraphicsState<true, false>();\n"
+        "    m_hpFsOpaqueHint = false;\n"
+        "    if (hpOk) {\n")
+replace("src/dxvk/dxvk_context.cpp",
+        "  void DxvkContext::flushClears(\n"
+        "          bool                      useRenderPass) {\n"
+        "    for (const auto& clear : m_deferredClears) {\n"
+        "      int32_t attachmentIndex = -1;\n\n"
+        "      if (useRenderPass && m_state.om.framebuffer->isFullSize(clear.imageView))\n"
+        "        attachmentIndex = m_state.om.framebuffer->findAttachment(clear.imageView);\n\n"
+        "      this->performClear(clear.imageView, attachmentIndex,\n"
+        "        clear.discardAspects, clear.clearAspects, clear.clearValue);\n"
+        "    }\n\n"
+        "    m_deferredClears.clear();\n"
+        "  }\n",
+        "  void DxvkContext::hpFlushDeferredClearsForImage(\n"
+        "    const Rc<DxvkImage>&            image,\n"
+        "    const VkImageSubresourceRange&  subresources) {\n"
+        "    if (m_deferredClears.empty() || image == nullptr)\n"
+        "      return;\n"
+        "    bool is3D = image->info().type == VK_IMAGE_TYPE_3D;\n"
+        "    std::vector<DxvkDeferredClear> todo;\n"
+        "    for (auto it = m_deferredClears.begin(); it != m_deferredClears.end(); ) {\n"
+        "      if (it->imageView->image() == image\n"
+        "       && (is3D || vk::checkSubresourceRangeOverlap(it->imageView->subresources(), subresources))) {\n"
+        "        todo.push_back(*it);\n"
+        "        it = m_deferredClears.erase(it);\n"
+        "      } else {\n"
+        "        ++it;\n"
+        "      }\n"
+        "    }\n"
+        "    if (todo.empty())\n"
+        "      return;\n"
+        "    if (m_flags.test(DxvkContextFlag::GpRenderPassBound))\n"
+        "      this->spillRenderPass(true);\n"
+        "    if (m_flags.test(DxvkContextFlag::GpRenderPassSuspended) && m_state.om.framebuffer != nullptr) {\n"
+        "      if (image->info().usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) {\n"
+        "        for (uint32_t i = 0; i < MaxNumRenderTargets; i++) {\n"
+        "          const DxvkAttachment& att = m_state.om.framebuffer->getColorTarget(i);\n"
+        "          if (att.view != nullptr && att.view->image() == image\n"
+        "           && (is3D || vk::checkSubresourceRangeOverlap(att.view->subresources(), subresources))) {\n"
+        "            this->transitionColorAttachment(m_execBarriers, att, m_rtLayouts.color[i]);\n"
+        "            m_rtLayouts.color[i] = image->info().layout;\n"
+        "          }\n"
+        "        }\n"
+        "      } else if (image->info().usage & VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT) {\n"
+        "        const DxvkAttachment& att = m_state.om.framebuffer->getDepthTarget();\n"
+        "        if (att.view != nullptr && att.view->image() == image\n"
+        "         && (is3D || vk::checkSubresourceRangeOverlap(att.view->subresources(), subresources))) {\n"
+        "          this->transitionDepthAttachment(m_execBarriers, att, m_rtLayouts.depth);\n"
+        "          m_rtLayouts.depth = image->info().layout;\n"
+        "        }\n"
+        "      }\n"
+        "    }\n"
+        "    for (const auto& c : todo) {\n"
+        "      this->performClear(c.imageView, -1, c.discardAspects, c.clearAspects, c.clearValue);\n"
+        "      if (m_profFrame) m_profClrSplit++;\n"
+        "    }\n"
+        "  }\n\n\n"
+        "  void DxvkContext::flushClears(\n"
+        "          bool                      useRenderPass) {\n"
+        "    if (m_deferredClears.empty())\n"
+        "      return;\n"
+        "    if (useRenderPass && hpTbdrOptEnabled() && m_state.om.framebuffer != nullptr) {\n"
+        "      if (m_state.gp.pipeline != nullptr) {\n"
+        "        auto layout = m_state.gp.pipeline->layout();\n"
+        "        for (uint32_t i = 0; i < layout->bindingCount() && !m_deferredClears.empty(); i++) {\n"
+        "          const DxvkDescriptorSlot binding = layout->binding(i);\n"
+        "          if (binding.type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE\n"
+        "           || binding.type == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE\n"
+        "           || binding.type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) {\n"
+        "            const auto& iv = m_rc[binding.slot].imageView;\n"
+        "            if (iv != nullptr)\n"
+        "              this->hpFlushDeferredClearsForImage(iv->image(), iv->imageSubresources());\n"
+        "          }\n"
+        "        }\n"
+        "      }\n"
+        "      std::vector<DxvkDeferredClear> keep;\n"
+        "      keep.reserve(m_deferredClears.size());\n"
+        "      for (const auto& clear : m_deferredClears) {\n"
+        "        int32_t attachmentIndex = -1;\n"
+        "        if (m_state.om.framebuffer->isFullSize(clear.imageView))\n"
+        "          attachmentIndex = m_state.om.framebuffer->findAttachment(clear.imageView);\n"
+        "        if (attachmentIndex >= 0) {\n"
+        "          this->performClear(clear.imageView, attachmentIndex,\n"
+        "            clear.discardAspects, clear.clearAspects, clear.clearValue);\n"
+        "          if (m_profFrame) m_profClrMerged++;\n"
+        "        } else {\n"
+        "          bool overlapsFb = false;\n"
+        "          for (uint32_t ai = 0; ai < m_state.om.framebuffer->numAttachments(); ai++) {\n"
+        "            const auto& att = m_state.om.framebuffer->getAttachment(ai);\n"
+        "            if (att.view != nullptr && att.view->checkSubresourceOverlap(clear.imageView)) {\n"
+        "              overlapsFb = true; break;\n"
+        "            }\n"
+        "          }\n"
+        "          if (overlapsFb) {\n"
+        "            this->performClear(clear.imageView, -1,\n"
+        "              clear.discardAspects, clear.clearAspects, clear.clearValue);\n"
+        "            if (m_profFrame) m_profClrSplit++;\n"
+        "          } else {\n"
+        "            keep.push_back(clear);\n"
+        "          }\n"
+        "        }\n"
+        "      }\n"
+        "      m_deferredClears = std::move(keep);\n"
+        "      return;\n"
+        "    }\n"
+        "    auto clears = std::move(m_deferredClears);\n"
+        "    m_deferredClears.clear();\n"
+        "    for (const auto& clear : clears) {\n"
+        "      int32_t attachmentIndex = -1;\n\n"
+        "      if (useRenderPass && m_state.om.framebuffer->isFullSize(clear.imageView))\n"
+        "        attachmentIndex = m_state.om.framebuffer->findAttachment(clear.imageView);\n\n"
+        "      this->performClear(clear.imageView, attachmentIndex,\n"
+        "        clear.discardAspects, clear.clearAspects, clear.clearValue);\n"
+        "      if (m_profFrame) { if (attachmentIndex >= 0) m_profClrMerged++; else m_profClrSplit++; }\n"
+        "    }\n"
+        "  }\n")
+replace("src/dxvk/dxvk_context.cpp",
+        "    // Flush clears if there are any since they may affect the image\n"
+        "    if (!m_deferredClears.empty() && flushClears)\n"
+        "      this->spillRenderPass(false);\n",
+        "    // Flush only deferred clears that actually overlap this image\n"
+        "    if (!m_deferredClears.empty() && flushClears) {\n"
+        "      if (hpTbdrOptEnabled())\n"
+        "        this->hpFlushDeferredClearsForImage(image, subresources);\n"
+        "      else\n"
+        "        this->spillRenderPass(false);\n"
+        "    }\n")
+replace("src/dxvk/dxvk_context.cpp",
+        "  bool DxvkContext::commitComputeState() {\n"
+        "    this->spillRenderPass(false);\n\n"
+        "    if (m_flags.test(DxvkContextFlag::CpDirtyPipeline)) {\n"
+        "      if (unlikely(!this->updateComputePipeline()))\n"
+        "        return false;\n"
+        "    }\n"
+        "    \n"
+        "    if (m_flags.any(\n"
+        "          DxvkContextFlag::CpDirtyResources,\n"
+        "          DxvkContextFlag::CpDirtyDescriptorBinding))\n"
+        "      this->updateComputeShaderResources();\n",
+        "  bool DxvkContext::commitComputeState() {\n"
+        "    if (m_hpDeferredFlush)\n"
+        "      this->flushCommandList();\n\n"
+        "    if (hpTbdrOptEnabled()) {\n"
+        "      if (m_flags.test(DxvkContextFlag::GpRenderPassBound))\n"
+        "        this->spillRenderPass(true);\n"
+        "      if (m_flags.test(DxvkContextFlag::GpRenderPassSuspended)) {\n"
+        "        m_flags.clr(DxvkContextFlag::GpRenderPassSuspended);\n"
+        "        this->transitionRenderTargetLayouts(m_gfxBarriers, false);\n"
+        "        m_gfxBarriers.recordCommands(m_cmd);\n"
+        "      }\n"
+        "    } else {\n"
+        "      this->spillRenderPass(false);\n"
+        "    }\n\n"
+        "    if (m_flags.test(DxvkContextFlag::CpDirtyPipeline)) {\n"
+        "      if (unlikely(!this->updateComputePipeline()))\n"
+        "        return false;\n"
+        "    }\n"
+        "    \n"
+        "    if (m_flags.any(\n"
+        "          DxvkContextFlag::CpDirtyResources,\n"
+        "          DxvkContextFlag::CpDirtyDescriptorBinding))\n"
+        "      this->updateComputeShaderResources();\n"
+        "    if (hpTbdrOptEnabled() && !m_deferredClears.empty() && m_state.cp.pipeline != nullptr) {\n"
+        "      auto layout = m_state.cp.pipeline->layout();\n"
+        "      for (uint32_t i = 0; i < layout->bindingCount() && !m_deferredClears.empty(); i++) {\n"
+        "        const DxvkDescriptorSlot binding = layout->binding(i);\n"
+        "        if (binding.type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE\n"
+        "         || binding.type == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE\n"
+        "         || binding.type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) {\n"
+        "          const auto& iv = m_rc[binding.slot].imageView;\n"
+        "          if (iv != nullptr)\n"
+        "            this->hpFlushDeferredClearsForImage(iv->image(), iv->imageSubresources());\n"
+        "        }\n"
+        "      }\n"
+        "    }\n")
+replace("src/dxvk/dxvk_context.cpp",
+        "  template<bool Indexed, bool Indirect>\n"
+        "  bool DxvkContext::commitGraphicsState() {\n"
+        "    if (m_flags.test(DxvkContextFlag::GpDirtyPipeline)) {\n",
+        "  template<bool Indexed, bool Indirect>\n"
+        "  bool DxvkContext::commitGraphicsState() {\n"
+        "    if (m_hpDeferredFlush && m_flags.test(DxvkContextFlag::GpDirtyFramebuffer))\n"
+        "      this->flushCommandList();\n\n"
+        "    if (m_flags.test(DxvkContextFlag::GpDirtyPipeline)) {\n")
+replace("src/dxvk/dxvk_context.cpp",
+        "    if (m_flags.test(DxvkContextFlag::GpDirtyFramebuffer))\n"
+        "      this->updateFramebuffer();\n\n"
         "    if (!m_flags.test(DxvkContextFlag::GpRenderPassBound))\n"
         "      this->startRenderPass();\n",
+        "    const bool hpSameSuspendedFb = m_flags.test(DxvkContextFlag::GpRenderPassSuspended)\n"
+        "                                && m_state.om.framebuffer != nullptr\n"
+        "                                && m_state.om.framebuffer->hasTargets(m_state.om.renderTargets);\n"
+        "    const bool hpFreshFb = !hpSameSuspendedFb\n"
+        "                        && (m_flags.test(DxvkContextFlag::GpDirtyFramebuffer)\n"
+        "                         || !m_flags.test(DxvkContextFlag::GpRenderPassBound));\n"
+        "    if (m_flags.test(DxvkContextFlag::GpDirtyFramebuffer))\n"
+        "      this->updateFramebuffer();\n\n"
         "    if (!m_flags.test(DxvkContextFlag::GpRenderPassBound)) {\n"
-        "      if (m_hpFsOpaqueHint && m_state.om.framebuffer != nullptr) {\n"
-        "        static int tbdrLoad = -1;\n"
-        "        if (tbdrLoad < 0) {\n"
-        "          const char* e = getenv(\"HP_DXVK_TBDR_OPT\");\n"
-        "#ifdef __ANDROID__\n"
-        "          tbdrLoad = (e && *e) ? atoi(e) : 1;\n"
-        "#else\n"
-        "          tbdrLoad = (e && *e) ? atoi(e) : 0;\n"
-        "#endif\n"
-        "        }\n"
-        "        if (tbdrLoad > 0\n"
+        "      if (m_hpFsOpaqueHint && hpFreshFb && m_state.om.framebuffer != nullptr && hpTbdrOptEnabled()) {\n"
+        "        VkPrimitiveTopology topo = m_state.gp.state.ia.primitiveTopology();\n"
+        "        bool triTopo = (topo == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST || topo == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP);\n"
+        "        bool depthNoClip = !m_state.gp.state.ds.enableDepthTest()\n"
+        "                        || m_state.gp.state.ds.depthCompareOp() == VK_COMPARE_OP_ALWAYS;\n"
+        "        if (triTopo\n"
         "         && m_state.gp.state.il.bindingCount() == 0\n"
         "         && m_state.gp.shaders.fs != nullptr\n"
         "         && !m_state.gp.shaders.fs->flags().test(DxvkShaderFlag::HasDiscard)\n"
-        "         && !m_state.gp.state.ds.enableDepthTest()\n"
+        "         && depthNoClip\n"
         "         && !m_state.gp.state.ds.enableStencilTest()\n"
         "         && m_state.gp.state.rs.viewportCount() >= 1) {\n"
         "          const DxvkFramebufferSize fbSz = m_state.om.framebuffer->size();\n"
@@ -1436,7 +1728,8 @@ replace("src/dxvk/dxvk_context.cpp",
         "              if (att.view->imageInfo().type == VK_IMAGE_TYPE_3D || att.view->info().numLayers != 1) continue;\n"
         "              if (m_state.gp.state.omBlend[ci].blendEnable()) continue;\n"
         "              if (!(outSlots & (1u << ci))) continue;\n"
-        "              if ((m_state.gp.state.omBlend[ci].colorWriteMask() & 0xFu) != 0xFu) continue;\n"
+        "              uint32_t needMask = hpFormatChannelMask(att.view->info().format);\n"
+        "              if ((m_state.gp.state.omBlend[ci].colorWriteMask() & needMask) != needMask) continue;\n"
         "              m_state.om.renderPassOps.colorOps[ci].loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;\n"
         "              m_rtLayouts.color[ci] = VK_IMAGE_LAYOUT_UNDEFINED;\n"
         "              if (m_profFrame) m_profOptLc++;\n"
@@ -1453,7 +1746,8 @@ replace("src/dxvk/dxvk_context.h",
         "    void tmFullBarrier();\n",
         "    /** tm: end the render pass, full memory barrier (render-pass split without a submission) */\n"
         "    void tmFullBarrier();\n\n"
-        "    void hpProfEndFrame();\n")
+        "    void hpProfEndFrame(bool doProf = true);\n"
+        "    void hpFlushCommandListSafe();\n")
 replace("src/dxvk/dxvk_context.h",
         "    std::array<DxvkComputePipeline*,   256> m_cpLookupCache = { };\n",
         "    std::array<DxvkComputePipeline*,   256> m_cpLookupCache = { };\n\n"
@@ -1466,15 +1760,17 @@ replace("src/dxvk/dxvk_context.h",
         "    bool m_profSnap = false;\n"
         "    bool m_profResetDone = false;\n"
         "    uint32_t m_profNextQ = 0;\n"
-        "    uint32_t m_profSubmits = 0, m_profRps = 0, m_profLoadC = 0, m_profLoadD = 0, m_profOptLc = 0, m_profSpills = 0, m_profDraws = 0, m_profCs = 0, m_profReadback = 0;\n"
+        "    uint32_t m_profSubmits = 0, m_profRps = 0, m_profLoadC = 0, m_profLoadD = 0, m_profOptLc = 0, m_profClrMerged = 0, m_profClrSplit = 0, m_profSpills = 0, m_profDraws = 0, m_profCs = 0, m_profReadback = 0;\n"
         "    bool m_hpFsOpaqueHint = false;\n"
+        "    bool m_hpDeferredFlush = false;\n"
         "    int32_t m_profOpenRp = -1;\n"
         "    uint64_t m_profRpStartDraws = 0;\n"
         "    std::vector<HpProfEntry> m_profEntries;\n")
 replace("src/d3d11/d3d11_context_imm.h",
         "    void TmBarrier();\n",
         "    void TmBarrier();\n"
-        "    void HpProfEndFrame();\n")
+        "    void HpProfEndFrame();\n"
+        "    void HpFlushImplicit();\n")
 replace("src/d3d11/d3d11_context_imm.cpp",
         "  void D3D11ImmediateContext::TmBarrier() {\n"
         "    D3D10DeviceLock lock = LockContext();\n"
@@ -1487,9 +1783,20 @@ replace("src/d3d11/d3d11_context_imm.cpp",
         "  void D3D11ImmediateContext::HpProfEndFrame() {\n"
         "    static int on = -1;\n"
         "    if (on < 0) { const char* e = getenv(\"HP_GPU_PROF\"); on = (e && atoi(e) != 0) ? 1 : 0; }\n"
-        "    if (!on) return;\n"
         "    D3D10DeviceLock lock = LockContext();\n"
-        "    EmitCs([] (DxvkContext* ctx) { ctx->hpProfEndFrame(); });\n"
+        "    EmitCs([cProf = (on != 0)] (DxvkContext* ctx) { ctx->hpProfEndFrame(cProf); });\n"
+        "  }\n\n"
+        "  void D3D11ImmediateContext::HpFlushImplicit() {\n"
+        "    m_parent->FlushInitContext();\n"
+        "    D3D10DeviceLock lock = LockContext();\n"
+        "    if (m_csIsBusy || !m_csChunk->empty()) {\n"
+        "      EmitCs([] (DxvkContext* ctx) {\n"
+        "        ctx->hpFlushCommandListSafe();\n"
+        "      });\n"
+        "      FlushCsChunk();\n"
+        "      m_lastFlush = dxvk::high_resolution_clock::now();\n"
+        "      m_csIsBusy  = false;\n"
+        "    }\n"
         "  }\n")
 replace("src/d3d11/d3d11_swapchain.cpp",
         "    // Flush pending rendering commands before\n"
@@ -1506,12 +1813,23 @@ replace("src/dxvk/dxvk_context.cpp",
 replace("src/dxvk/dxvk_context.cpp",
         "  void DxvkContext::flushCommandList() {\n"
         "    m_device->submitCommandList(",
+        "  void DxvkContext::hpFlushCommandListSafe() {\n"
+        "    if (m_flags.test(DxvkContextFlag::GpRenderPassBound)) {\n"
+        "      m_hpDeferredFlush = true;\n"
+        "      return;\n"
+        "    }\n"
+        "    m_hpDeferredFlush = false;\n"
+        "    this->flushCommandList();\n"
+        "  }\n\n"
         "  void DxvkContext::flushCommandList() {\n"
+        "    m_hpDeferredFlush = false;\n"
         "    if (m_profFrame) m_profSubmits++;\n"
         "    m_device->submitCommandList(")
 replace("src/dxvk/dxvk_context.cpp",
         "  void DxvkContext::tmFullBarrier() {",
-        "  void DxvkContext::hpProfEndFrame() {\n"
+        "  void DxvkContext::hpProfEndFrame(bool doProf) {\n"
+        "    if (!m_deferredClears.empty()) this->spillRenderPass(false);\n"
+        "    if (!doProf) return;\n"
         "    static constexpr uint32_t kProfMaxQ = 2048;\n"
         "    if (!m_profPool) {\n"
         "      VkQueryPoolCreateInfo qi = { VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO };\n"
@@ -1543,7 +1861,7 @@ replace("src/dxvk/dxvk_context.cpp",
         "        }\n"
         "        double spanMs = (maxT >= minT && minT != ~0ull) ? double(maxT - minT) * periodMs : 0.0;\n"
         "        Logger::warn(str::format(\"[gpuprof] f=\", m_profFrame, \" submits=\", m_profSubmits, \" rps=\", m_profRps,\n"
-        "          \" (loadC=\", m_profLoadC, \" optLc=\", m_profOptLc, \" loadD=\", m_profLoadD, \") spills=\", m_profSpills,\n"
+        "          \" (loadC=\", m_profLoadC, \" optLc=\", m_profOptLc, \" clrM=\", m_profClrMerged, \" clrS=\", m_profClrSplit, \" loadD=\", m_profLoadD, \") spills=\", m_profSpills,\n"
         "          \" draws=\", m_profDraws, \" cs=\", m_profCs, \" rtb=\", m_profReadback,\n"
         "          \" | span=\", int(spanMs * 100) / 100.0, \"ms gfx=\", int(sumGfx * 100) / 100.0,\n"
         "          \"ms cs=\", int(sumCs * 100) / 100.0, \"ms entries=\", rows.size()));\n"
@@ -1561,7 +1879,7 @@ replace("src/dxvk/dxvk_context.cpp",
         "      }\n"
         "      m_profSnap = false;\n"
         "    }\n"
-        "    m_profSubmits = m_profRps = m_profLoadC = m_profLoadD = m_profOptLc = m_profSpills = m_profDraws = m_profCs = m_profReadback = 0;\n"
+        "    m_profSubmits = m_profRps = m_profLoadC = m_profLoadD = m_profOptLc = m_profClrMerged = m_profClrSplit = m_profSpills = m_profDraws = m_profCs = m_profReadback = 0;\n"
         "    m_profEntries.clear();\n"
         "    m_profNextQ = 0;\n"
         "    m_profOpenRp = -1;\n"

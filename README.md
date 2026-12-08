@@ -2,11 +2,11 @@
   <img src="docs/icon_512.png" width="128" alt="Resident Evil 2 Android Icon" />
 </p>
 
-# Resident Evil 2 — Android ARM64 (Clean-Room Lazy JIT)
+# Resident Evil 2 — Android ARM64 (Clean-Room Lazy JIT & Self-Build AOT)
 
 **[Deutsch (README.de.md)](README.de.md)**
 
-A clean-room on-device x86-64 → ARM64 recompilation runtime for **Resident Evil 2 / Biohazard RE:2** (PC Steam **DirectX 11 non-RT** branch, AppID `883710`) on Android — no Wine, no Box64, no x86 emulator, and **zero copyrighted game files** in this repository or APK.
+A clean-room x86-64 → ARM64 recompilation runtime for **Resident Evil 2 / Biohazard RE:2** (PC Steam **DirectX 11 non-RT** branch, AppID `883710`) on Android — offering **both** a prebuilt 100% clean-room **Lazy JIT APK** and a reproducible **Self-Build ARM64 AOT APK** path (with automatic Lazy-JIT fallback). No Wine, no Box64, no x86 emulator, and **zero copyrighted game files** in this repository or release APK.
 
 > **Legal Notice:** You must own a legal PC copy of *Resident Evil 2 / Biohazard RE:2* (Steam DX11 non-RT beta branch: `dx11_non-rt`). The APK contains only open-source engine/runtime code and compiles functions on-device from your own `re2.exe` into a persistent local cache.
 
@@ -39,11 +39,27 @@ Switch your Steam copy to the **`dx11_non-rt`** beta branch (DirectX 11, non-ray
 - `re2.exe` (~150.7 MB, DX11 non-RT build)
 - `re_chunk_000.pak` (~23.0 GB) + any `patch_*.pak` and `re2_config_default.ini`
 
-## Building the Clean-Room APK
+## Building from Source (Docker — Linux, macOS & Windows/WSL2)
+
+### Option A: Clean-Room Lazy JIT APK (Zero PC Game Files Needed)
 ```sh
 ./build.sh --lazy
 ```
-Outputs a 16-KiB-aligned, v2+v3-signed clean-room ARM64 APK to `out/ResidentEvil2-Android-Lazy-0.3.1.apk` alongside `out/SHA256SUMS.txt`.
+Outputs a 16-KiB-aligned, v2+v3-signed clean-room ARM64 APK (`0` lifted symbols) to `out/ResidentEvil2-Android-Lazy-<version>.apk` alongside `out/SHA256SUMS.txt`.
+
+### Option B: Self-Build ARM64 AOT APK (With Automatic Lazy-JIT Fallback)
+Precompiles all `.pdata` functions of your legally owned `re2.exe` (~314,000 functions, streamed in `< 2 GB` host RAM) into an ASLR-safe relocatable ARM64 AOT bundle (`re2jit-v4-aarch64-aot-c<caps>-t3-<sha16>.bin`) embedded inside your personal APK — eliminating first-launch and in-game JIT compilation stutters while keeping full `re2jit-v4` Lazy-JIT fallback for any unharvested targets. **Never share or redistribute AOT APKs compiled from your game copy:**
+
+```sh
+# Portable ARMv8-A AOT (runs on every ARM64 Android device):
+./build.sh --aot "/path/to/RESIDENT EVIL 2  BIOHAZARD RE2"
+# Shorthand (folder, ZIP, or re2.exe):
+./build.sh "/path/to/RESIDENT EVIL 2  BIOHAZARD RE2"
+
+# Optional: enable ARMv8.1+ LSE/FP16/DotProd instructions for modern Snapdragon 8 Gen 1/2/3/Elite:
+./build.sh --aot "/path/to/RESIDENT EVIL 2  BIOHAZARD RE2" --caps 7
+```
+Outputs a 16-KiB-aligned, v2+v3-signed personal APK to `out/ResidentEvil2-Android-AOT-<version>.apk` alongside `out/SHA256SUMS.txt`. Temporary `assets/aot/` files are removed automatically when the build exits so your checkout remains 100% clean-room.
 
 Run the clean-tree check before committing:
 ```sh

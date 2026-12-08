@@ -373,7 +373,7 @@ static int32_t w64_jit_eh_call(SeCpu *sc, uint64_t func_va, SeNtFn64 func)
     uint64_t resume_pc = 0;
     es3_eh_push(&ef, func_va, &jb);
     for (;;) {
-        if (setjmp(jb) == 0) {
+        if (_setjmp(jb) == 0) {
             int32_t rc = resume_pc ? w64_jit_call_raw(sc, resume_pc) : func(sc);
             es3_eh_pop(&ef);
             return rc;
@@ -433,7 +433,7 @@ int w64_jit_longjmp(CPU *c, uint64_t target_rip)
     (void)c;
     if (!t_sj_frame) return 0;
     t_sj_frame->resume_pc = target_rip;
-    longjmp(t_sj_frame->jb, 1);
+    _longjmp(t_sj_frame->jb, 1);
     return 1;
 }
 
@@ -479,7 +479,7 @@ int w64_jit_dispatch(CPU *c, uint64_t target)
     t_sj_frame = &sj;
 
     int32_t rc;
-    if (setjmp(sj.jb) == 0) {
+    if (_setjmp(sj.jb) == 0) {
         rc = w64_jit_call(sc_v, target);
     } else {
         /* Guest longjmp() unwound across host/JIT stack frames: restore EH top,

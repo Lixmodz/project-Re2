@@ -343,19 +343,23 @@ static void seed_re2_config(const char *userdir, int sw, int sh, int fps_cap, co
     snprintf(dir, sizeof dir, "%s/game_overlay", userdir);
     mkdirs(dir);
     snprintf(p, sizeof p, "%s/re2_config.ini", dir);
-    snprintf(mp, sizeof mp, "%s/.cfg_re2_v6", userdir);
+    snprintf(mp, sizeof mp, "%s/.cfg_re2_v7", userdir);
     long pages = sysconf(_SC_PHYS_PAGES), ps = sysconf(_SC_PAGESIZE);
     uint64_t ram = (pages > 0 && ps > 0) ? (uint64_t)pages * (uint64_t)ps : (8ull << 30);
     int low_ram = (ram <= (9ull << 30));
     int is_low = (preset && strcmp(preset, "low") == 0);
+    int is_high = (preset && strcmp(preset, "high") == 0);
     const char *il_env = getenv("HP_RE2_INTERLACED");
-    /* Use RE Engine native temporal Interlaced rendering by default on the Low preset
-     * (delivers locked 30 fps on Adreno 730 / mid-range GPUs even under thermal clamp);
-     * Balanced & High stay full progressive unless HP_RE2_INTERLACED=1 is set. */
-    int rmethod = (il_env && *il_env) ? (atoi(il_env) != 0 ? 1 : 0) : (is_low ? 1 : 0);
+    /* Use RE Engine native temporal Interlaced rendering by default on Low, and on <=8 GB / 30 FPS
+     * mobile thermal profiles at Balanced/900p+ (cuts G-buffer & deferred lighting ~42% while TAA
+     * reconstructs a crisp frame; >=12 GB flagships like Odin 3 stay full Progressive). */
+    int auto_il = is_low || (low_ram && (fps_cap == 30 || sw >= 1600));
+    int rmethod = (il_env && *il_env) ? (atoi(il_env) != 0 ? 1 : 0) : (auto_il ? 1 : 0);
+    const char *fsr_env = getenv("HP_RE2_FSR");
+    int fsr_ovr = (fsr_env && *fsr_env) ? atoi(fsr_env) : -1;
     char want_sig[128], have_sig[128] = "";
-    snprintf(want_sig, sizeof want_sig, "%s:%d:%dx%d:r%d:m%d\n",
-             preset ? preset : "balanced", fps_cap, sw, sh, low_ram, rmethod);
+    snprintf(want_sig, sizeof want_sig, "%s:%d:%dx%d:r%d:m%d:f%d\n",
+             preset ? preset : "balanced", fps_cap, sw, sh, low_ram, rmethod, fsr_ovr);
     FILE *mf = fopen(mp, "rb");
     if (mf) {
         size_t n = fread(have_sig, 1, sizeof have_sig - 1, mf);
@@ -369,19 +373,32 @@ static void seed_re2_config(const char *userdir, int sw, int sh, int fps_cap, co
         if (mw == sw && mh == sh) res_idx = i;
     }
 
-    /* Default: Balanced (High 3 GB textures on >=12 GB RAM or crisp 1 GB textures on <=8 GB RAM,
-     * 8x AF, High mesh/shadows, HBAO+, Low Volumetrics, SSR, SSSS, Contact Shadows, FXAA+TAA, FSR UQ). */
-    int tex = low_ram ? 3 : 5, samp = 4, mesh = 2, aa = 3, shd = 3, ao = 2, flare = 0;
-    int vol = 1, refl = 0, ssss = 0, dof = 1, cshd = 0, part = 0, fsr = 1;
-    if (preset && strcmp(preset, "low") == 0) {
-        /* Crisp 0.5-1 GB textures + 2x AF + Shadow Cache + FSR Quality for locked 30/60 fps & 8 GB / mid-range GPUs. */
+    /* Default: Balanced.
+     * - >=12 GB flagships (e.g. Odin 3 / Adreno 830): full Progressive, 3 GB tex, 8x AF, High mesh/shadows,
+     *   HBAO+, Mid Volumetrics, SSR, SSSS, Contact Shadows, FXAA+TAA, FSR Ultra Quality.
+     * - <=8 GB devices (e.g. Tab S8 Ultra / Adreno 730): mobile thermal Balanced — High 1 GB tex, 8x AF,
+     *   Mid mesh, 512px Shadows + Shadow Cache, SSAO, Low Volumetrics, Bloom, TAA, Lens Distortion off
+     *   (sharper + faster), Interlaced + resolution-scaled FSR (UQ @ <=720p, Quality @ 900p, Balanced @ 1080p+)
+     *   for sustained locked 30 fps even at 900p/1080p under Snapdragon 8 Gen 1 thermal equilibrium. */
+    int tex = 5, samp = 4, mesh = 2, aa = 3, shd = 3, ao = 2, flare = 0;
+    int vol = 1, refl = 0, ssss = 0, dof = 1, lens = 2, cshd = 0, part = 0, fsr = 1;
+    if (is_low) {
+        /* Crisp 0.5-1 GB textures + 2x AF + Shadow Cache + FSR for maximum headroom. */
         tex = low_ram ? 2 : 3; samp = 2; mesh = 1; aa = 1; shd = 1; ao = 0; flare = 1;
-        vol = 0; refl = 1; ssss = 1; dof = 1; cshd = 1; part = 1; fsr = 2;
-    } else if (preset && strcmp(preset, "high") == 0) {
-        /* High PC fidelity: 4 GB textures (2 GB on <=8 GB RAM), 16x AF, Max mesh/shadows, HBAO+, Mid Volumetrics, Native 100%. */
-        tex = low_ram ? 4 : 6; samp = 5; mesh = 3; aa = 3; shd = 4; ao = 2; flare = 0;
-        vol = 2; refl = 0; ssss = 0; dof = 0; cshd = 0; part = 0; fsr = 0;
+        vol = 0; refl = 1; ssss = 1; dof = 1; lens = 0; cshd = 1; part = 1;
+        fsr = (low_ram && sw >= 1920) ? 3 : 2;
+    } else if (is_high) {
+        /* High PC fidelity: 4 GB textures (2 GB on <=8 GB RAM), 16x AF, HBAO+, SSR, Volumetrics. */
+        tex = low_ram ? 4 : 6; samp = 5; mesh = low_ram ? 2 : 3; aa = 3;
+        shd = low_ram ? 2 : 4; ao = 2; flare = 0; vol = low_ram ? 1 : 2;
+        refl = 0; ssss = 0; dof = 0; lens = 2; cshd = 0; part = 0;
+        fsr = (low_ram && sw >= 1920) ? 1 : 0;
+    } else if (low_ram) {
+        tex = 3; samp = 4; mesh = 1; aa = 2; shd = 1; ao = 1; flare = 1;
+        vol = 0; refl = 1; ssss = 1; dof = 1; lens = 0; cshd = 1; part = 1;
+        fsr = (sw >= 1920) ? 3 : (sw >= 1500) ? 2 : 1;
     }
+    if (fsr_ovr >= 0 && fsr_ovr <= 4) fsr = fsr_ovr;
     /* Always use PCFrame_Rate=2 (Variable) in RE2 so the precision monotonic pacer in
      * hp_native_present() is the single source of truth for 30/60 FPS pacing (avoids double-limiting
      * with RE2's FIXING30 sleeper and prevents 150-300 fps menu thermal spikes on 120 Hz MAILBOX). */
@@ -424,7 +441,7 @@ static void seed_re2_config(const char *userdir, int sw, int sh, int fps_cap, co
         "PCReflection=%d\r\n"
         "PCSSSS=%d\r\n"
         "PCDOF=%d\r\n"
-        "PCLensDistortion=2\r\n"
+        "PCLensDistortion=%d\r\n"
         "PCFilmGrainNoise=1\r\n"
         "PCContactShadow=%d\r\n"
         "PCParticleLight=%d\r\n"
@@ -435,7 +452,7 @@ static void seed_re2_config(const char *userdir, int sw, int sh, int fps_cap, co
         "[Display]\r\n"
         "HDRmode=0\r\n",
         sw, sh, "VARIABLE",
-        res_idx, fr, rmethod, tex, samp, mesh, aa, shd, ao, flare, vol, refl, ssss, dof, cshd, part, fsr);
+        res_idx, fr, rmethod, tex, samp, mesh, aa, shd, ao, flare, vol, refl, ssss, dof, lens, cshd, part, fsr);
     fclose(f);
     mf = fopen(mp, "wb");
     if (mf) { fputs(want_sig, mf); fclose(mf); }
@@ -494,6 +511,17 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
     mkdir(w64_userdir, 0777);
     setenv("DXVK_STATE_CACHE_PATH", w64_userdir, 0);
     setenv("DXVK_LOG_PATH", w64_userdir, 0);
+    {
+        const char *mcache_env = getenv("RE2_MESA_CACHE_DIR");
+        char mcache[1200];
+        if (mcache_env && *mcache_env)
+            snprintf(mcache, sizeof mcache, "%s", mcache_env);
+        else
+            snprintf(mcache, sizeof mcache, "%s/mesa_cache", w64_userdir);
+        mkdirs(mcache);
+        setenv("MESA_SHADER_CACHE_DIR", mcache, 0);
+        setenv("XDG_CACHE_HOME", mcache, 0);
+    }
     /* Avoid unnecessary mid-frame render-pass splits on tile-based mobile GPUs (Adreno/Mali). */
     setenv("HP_DXVK_IMPLICIT_FLUSH", "0", 0);
     {

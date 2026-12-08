@@ -65,7 +65,7 @@ int es3_eh_throw(CPU *c, uint64_t ret_pc, uint64_t obj, uint64_t throw_info);
     jmp_buf _ehjb;                                                            \
     es3_ehframe_t _ehf;                                                       \
     es3_eh_push(&_ehf, (va), &_ehjb);                                         \
-    if (setjmp(_ehjb)) { _ind = _ehf.resume; goto _ljump; }
+    if (_setjmp(_ehjb)) { _ind = _ehf.resume; goto _ljump; }
 
 #define ES3_EH_LEAVE() es3_eh_pop(&_ehf)
 

@@ -790,19 +790,31 @@ pub unsafe extern "C" fn se_jit_mul128(c: *mut SeCpu, rhs: u64, size: u32, signe
     }
 }
 
-/// Build a Cranelift `TargetIsa` for `aarch64-linux-android` (used for on-host ARM64 cross-verification).
+/// Build a Cranelift `TargetIsa` for `aarch64-linux-android` with explicit CPU feature bits
+/// (`caps`: bit 0 = FEAT_LSE, bit 1 = FEAT_FP16, bit 2 = FEAT_DotProd; `0` = portable ARMv8-A).
+pub fn aarch64_android_isa_with_caps(caps: u32) -> std::sync::Arc<dyn cranelift_codegen::isa::TargetIsa> {
+    let mut fb = settings::builder();
+    fb.set("opt_level", "speed").unwrap();
+    fb.set("is_pic", "false").unwrap();
+    let triple: target_lexicon::Triple = "aarch64-linux-android".parse().unwrap();
+    let mut isa_builder = cranelift_codegen::isa::lookup(triple).expect("aarch64 isa missing");
+    if (caps & 1) != 0 {
+        let _ = isa_builder.enable("has_lse");
+    }
+    if (caps & 2) != 0 {
+        let _ = isa_builder.enable("has_fp16");
+    }
+    if (caps & 4) != 0 {
+        let _ = isa_builder.enable("has_dotprod");
+    }
+    let flags = settings::Flags::new(fb);
+    isa_builder.finish(flags).expect("failed to build aarch64 TargetIsa")
+}
+
+/// Build a baseline portable Cranelift `TargetIsa` for `aarch64-linux-android`.
 pub fn aarch64_android_isa() -> &'static dyn cranelift_codegen::isa::TargetIsa {
     static ISA: OnceLock<std::sync::Arc<dyn cranelift_codegen::isa::TargetIsa>> = OnceLock::new();
-    ISA.get_or_init(|| {
-        let mut fb = settings::builder();
-        fb.set("opt_level", "speed").unwrap();
-        fb.set("is_pic", "false").unwrap();
-        let triple: target_lexicon::Triple = "aarch64-linux-android".parse().unwrap();
-        let isa_builder = cranelift_codegen::isa::lookup(triple).expect("aarch64 isa missing");
-        let flags = settings::Flags::new(fb);
-        isa_builder.finish(flags).expect("failed to build aarch64 TargetIsa")
-    })
-    .as_ref()
+    ISA.get_or_init(|| aarch64_android_isa_with_caps(0)).as_ref()
 }
 
 fn host_isa() -> &'static dyn cranelift_codegen::isa::TargetIsa {
@@ -3692,6 +3704,18 @@ pub fn compile_function_for_isa(
     } else {
         0
     };
+    compile_function_for_isa_with_tso(decoded, stop_pc, identity_mem, isa, tso_mode)
+}
+
+/// Compile a decoded x86-64 function for an explicit Cranelift `TargetIsa` and explicit ARM64 TSO mode
+/// (used by the offline AOT cross-compiler on x86-64 hosts to emit ARM64 `tso_mode = 3` LDAR/STLR).
+pub fn compile_function_for_isa_with_tso(
+    decoded: &DecodedFunction,
+    stop_pc: u64,
+    identity_mem: bool,
+    isa: &dyn cranelift_codegen::isa::TargetIsa,
+    tso_mode: u32,
+) -> Result<CompiledCode, String> {
     let (is_sync_func, spin_blocks) = if tso_mode != 0 && tso_mode < 3 {
         compute_sync_profile(decoded)
     } else {

@@ -74,6 +74,45 @@ impl<'a, 'b> Lowerer<'a, 'b> {
         }
     }
 
+    /// Emit x86 SSE/SSE2 packed `cmpps`/`cmppd` predicate (imm8 & 7) using only universally
+    /// lowered Cranelift vector `fcmp` conditions (`Equal`, `LessThan`, `LessThanOrEqual`)
+    /// so ARM64 NEON ISLE never hits unimplemented `vec_cmp` rules on `UNORD`/`NLT`/`NLE`/`ORD`.
+    fn emit_x86_vfcmp(&mut self, a: Value, b: Value, pred: u8) -> Value {
+        match pred & 7 {
+            0 => self.b.ins().fcmp(FloatCC::Equal, a, b),
+            1 => self.b.ins().fcmp(FloatCC::LessThan, a, b),
+            2 => self.b.ins().fcmp(FloatCC::LessThanOrEqual, a, b),
+            3 => {
+                // UNORD: !(a == a && b == b)
+                let oa = self.b.ins().fcmp(FloatCC::Equal, a, a);
+                let ob = self.b.ins().fcmp(FloatCC::Equal, b, b);
+                let ord = self.b.ins().band(oa, ob);
+                self.b.ins().bnot(ord)
+            }
+            4 => {
+                // NEQ (unordered-or-not-equal): !(a == b)
+                let eq = self.b.ins().fcmp(FloatCC::Equal, a, b);
+                self.b.ins().bnot(eq)
+            }
+            5 => {
+                // NLT (unordered-or-ge): !(a < b)
+                let lt = self.b.ins().fcmp(FloatCC::LessThan, a, b);
+                self.b.ins().bnot(lt)
+            }
+            6 => {
+                // NLE (unordered-or-gt): !(a <= b)
+                let le = self.b.ins().fcmp(FloatCC::LessThanOrEqual, a, b);
+                self.b.ins().bnot(le)
+            }
+            _ => {
+                // ORD: (a == a) & (b == b)
+                let oa = self.b.ins().fcmp(FloatCC::Equal, a, a);
+                let ob = self.b.ins().fcmp(FloatCC::Equal, b, b);
+                self.b.ins().band(oa, ob)
+            }
+        }
+    }
+
     /// Emit x86 SSE/SSE2 `cmpss/cmpsd` predicate (imm8 & 7), returning all-1s or 0s scalar mask.
     fn emit_x86_fcmp_mask(&mut self, a: Value, b: Value, pred: u8, mask_ty: types::Type) -> Value {
         let cond = self.b.ins().fcmp(Self::x86_fcmp_cc(pred), a, b);
@@ -468,19 +507,17 @@ impl<'a, 'b> Lowerer<'a, 'b> {
             }
             Mnemonic::Cmpps => {
                 let d_idx = xmm_index(ins.op0_register()).unwrap();
-                let cc = Self::x86_fcmp_cc(ins.immediate8());
                 let av = self.read_xmm(d_idx, types::F32X4);
                 let bv = self.load_xmm_v128(ins, 1, types::F32X4);
-                let mask = self.b.ins().fcmp(cc, av, bv);
+                let mask = self.emit_x86_vfcmp(av, bv, ins.immediate8());
                 self.write_xmm(d_idx, mask);
                 return Ok(Some(false));
             }
             Mnemonic::Cmppd => {
                 let d_idx = xmm_index(ins.op0_register()).unwrap();
-                let cc = Self::x86_fcmp_cc(ins.immediate8());
                 let av = self.read_xmm(d_idx, types::F64X2);
                 let bv = self.load_xmm_v128(ins, 1, types::F64X2);
-                let mask = self.b.ins().fcmp(cc, av, bv);
+                let mask = self.emit_x86_vfcmp(av, bv, ins.immediate8());
                 self.write_xmm(d_idx, mask);
                 return Ok(Some(false));
             }

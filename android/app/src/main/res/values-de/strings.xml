@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Project Nemesis</string>
+    <string name="app_name">Project Raccoon</string>
     <string name="subtitle_lazy">Clean-Room Lazy JIT für Android (v%1$s)</string>
     <string name="subtitle_aot">ARM64 AOT + Lazy-JIT-Fallback für Android (v%1$s)</string>
     <string name="btn_play">Spielen</string>
@@ -54,6 +54,11 @@
     <string name="aspect_4_3">4:3</string>
     <string name="setting_interlaced">Interlaced: %1$s</string>
     <string name="setting_gpu_prof">GPU-Prof: %1$s</string>
+    <string name="setting_frame_queue">Frame-Queue: %1$s</string>
+    <string name="fq_1">1 (Niedrige Latenz)</string>
+    <string name="fq_2">2 (Ausgewogen)</string>
+    <string name="fq_3">3 (Flüssig)</string>
+    <string name="setting_tbdr_safe">TBDR-Sicherheitsmodus: %1$s</string>
     <string name="status_data_found">Spieldaten gefunden (%1$s · %2$s).</string>
     <string name="status_source_internal">Interner Speicher</string>
     <string name="status_source_sdcard">SD-Karte</string>

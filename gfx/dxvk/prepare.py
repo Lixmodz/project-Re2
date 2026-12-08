@@ -377,6 +377,8 @@ replace(PC, "    if ((status = m_vkd->vkCreateSwapchainKHR(m_vkd->device(),\n   
         "#endif\n"
         "      return status;\n"
         "    }\n")
+replace(PC, "    if (presentMode != VK_PRESENT_MODE_IMMEDIATE_KHR)\n      count = caps.minImageCount + 1;\n",
+        "    if (presentMode != VK_PRESENT_MODE_IMMEDIATE_KHR && count < 3)\n      count = caps.minImageCount + 1;\n")
 replace(SW, "    if (status != VK_SUCCESS && status != VK_SUBOPTIMAL_KHR)\n      RecreateSwapChain(m_vsync);",
         "    if ((status != VK_SUCCESS && status != VK_SUBOPTIMAL_KHR) || !m_presenter->hasSwapChain() || m_presenter->surfaceStale())\n      RecreateSwapChain(m_vsync);")
 

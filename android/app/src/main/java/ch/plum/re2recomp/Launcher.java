@@ -32,7 +32,7 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * Start screen for Project Nemesis (RE Engine 2019): locates or imports PC game data
+ * Start screen for Project Raccoon (RE Engine 2019): locates or imports PC game data
  * (including removable SD cards via getExternalFilesDirs), manages Vulkan drivers
  * (Auto / Bundled Turnip / System / Custom .zip/.so), saves, presets, and launches the game.
  */
@@ -51,12 +51,14 @@ public class Launcher extends Activity {
     static final String PREF_ASPECT = "aspect_mode";          // full | 16_9 | 16_10 | 4_3
     static final String PREF_INTERLACED = "interlaced_mode";  // auto | on | off
     static final String PREF_GPU_PROF = "gpu_prof";
+    static final String PREF_FRAME_QUEUE = "frame_queue";     // 1 | 2 | 3
+    static final String PREF_TBDR_SAFE = "tbdr_safe";         // true | false
 
     private TextView status, helpView;
     private ProgressBar bar;
     private Button play, importBtn, packBtn, cancelBtn;
     private Button presetBtn, resBtn, fpsBtn, touchBtn, drvBtn, importDrvBtn, removeDrvBtn, clearJitBtn, copyLogBtn, exportLogBtn;
-    private Button hudBtn, turboBtn, perfLogBtn, cpuBtn, shaderBtn, aspectBtn, interlacedBtn, gpuProfBtn;
+    private Button hudBtn, turboBtn, perfLogBtn, cpuBtn, shaderBtn, aspectBtn, interlacedBtn, gpuProfBtn, frameQueueBtn, tbdrSafeBtn;
     private android.os.ParcelFileDescriptor packFd;
     private GameImporter importer;
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -261,6 +263,13 @@ public class Launcher extends Activity {
 
         boolean gprof = p.getBoolean(PREF_GPU_PROF, false);
         gpuProfBtn.setText(getString(R.string.setting_gpu_prof, getString(gprof ? R.string.opt_on : R.string.opt_off)));
+
+        int fq = p.getInt(PREF_FRAME_QUEUE, 1);
+        int fqStr = (fq == 2) ? R.string.fq_2 : (fq == 3) ? R.string.fq_3 : R.string.fq_1;
+        frameQueueBtn.setText(getString(R.string.setting_frame_queue, getString(fqStr)));
+
+        boolean tbdrSafe = p.getBoolean(PREF_TBDR_SAFE, false);
+        tbdrSafeBtn.setText(getString(R.string.setting_tbdr_safe, getString(tbdrSafe ? R.string.opt_on : R.string.opt_off)));
     }
 
     private void cycleDriver() {
@@ -308,7 +317,7 @@ public class Launcher extends Activity {
 
     private void appendDiagnosticHeader(StringBuilder sb) {
         SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
-        sb.append("=== Project Nemesis (RE Engine 2019) Diagnostic Header ===\n");
+        sb.append("=== Project Raccoon (RE Engine 2019) Diagnostic Header ===\n");
         boolean hasAot = Re2Activity.hasBundledAot(this);
         sb.append("App: v").append(BuildConfig.VERSION_NAME)
           .append(" (code ").append(BuildConfig.VERSION_CODE)
@@ -323,6 +332,8 @@ public class Launcher extends Activity {
           .append(" aspect=").append(p.getString(PREF_ASPECT, "full"))
           .append(" interlaced=").append(p.getString(PREF_INTERLACED, "auto"))
           .append(" gpuprof=").append(p.getBoolean(PREF_GPU_PROF, false))
+          .append(" fq=").append(p.getInt(PREF_FRAME_QUEUE, 1))
+          .append(" tbdrSafe=").append(p.getBoolean(PREF_TBDR_SAFE, false))
           .append(" preset=").append(p.getString(PREF_PRESET, defaultPreset()))
           .append(" fps=").append(p.getInt(PREF_FPS, defaultFps()))
           .append(" driver=").append(p.getString(VulkanDriverManager.PREF_DRIVER_MODE, "auto"))
@@ -330,7 +341,7 @@ public class Launcher extends Activity {
           .append(" hud=").append(p.getBoolean(PREF_FPS_HUD, false))
           .append(" turbo=").append(p.getBoolean(PREF_ADRENO_TURBO, false))
           .append(" perf=").append(p.getBoolean(PREF_PERF_LOG, true))
-          .append(" cpu=").append(p.getString(PREF_CPU_CORES, "6"))
+          .append(" cpu=").append(p.getString(PREF_CPU_CORES, "auto"))
           .append(" shaders=").append(p.getString(PREF_SHADER_THREADS, "2")).append('\n');
         VulkanDriverManager.CustomDriver cd = VulkanDriverManager.findSelected(this, p);
         if (cd != null) {
@@ -683,6 +694,27 @@ public class Launcher extends Activity {
         settingsRow5.addView(interlacedBtn, wp);
         settingsRow5.addView(gpuProfBtn, wp);
         col.addView(settingsRow5);
+
+        LinearLayout settingsRow6 = new LinearLayout(this);
+        settingsRow6.setOrientation(LinearLayout.HORIZONTAL);
+        settingsRow6.setPadding(0, dp(6), 0, 0);
+        frameQueueBtn = new Button(this);
+        frameQueueBtn.setOnClickListener(v -> {
+            SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
+            int cur = p.getInt(PREF_FRAME_QUEUE, 1);
+            int next = (cur == 1) ? 2 : (cur == 2) ? 3 : 1;
+            p.edit().putInt(PREF_FRAME_QUEUE, next).apply();
+            updateSettingButtons();
+        });
+        tbdrSafeBtn = new Button(this);
+        tbdrSafeBtn.setOnClickListener(v -> {
+            SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
+            p.edit().putBoolean(PREF_TBDR_SAFE, !p.getBoolean(PREF_TBDR_SAFE, false)).apply();
+            updateSettingButtons();
+        });
+        settingsRow6.addView(frameQueueBtn, wp);
+        settingsRow6.addView(tbdrSafeBtn, wp);
+        col.addView(settingsRow6);
         updateSettingButtons();
 
         LinearLayout toolsRow = new LinearLayout(this);
@@ -828,6 +860,8 @@ public class Launcher extends Activity {
         i.putExtra("aspect_mode", p.getString(PREF_ASPECT, "full"));
         i.putExtra("interlaced_mode", p.getString(PREF_INTERLACED, "auto"));
         i.putExtra("gpu_prof", p.getBoolean(PREF_GPU_PROF, false));
+        i.putExtra("frame_queue", p.getInt(PREF_FRAME_QUEUE, 1));
+        i.putExtra("tbdr_safe", p.getBoolean(PREF_TBDR_SAFE, false));
         VulkanDriverManager.CustomDriver cd = VulkanDriverManager.findSelected(this, p);
         if (cd != null) {
             i.putExtra("vk_driver", "custom");

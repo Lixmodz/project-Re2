@@ -344,6 +344,18 @@ public class Launcher extends Activity {
             if (!gpuModel.isEmpty()) sb.append("GPU: ").append(gpuModel).append('\n');
         }
         sb.append("GameDir: ").append(gameDir(this).getAbsolutePath()).append('\n');
+        File jitDir = new File(userDir(this), "jit_cache");
+        File[] jfs = jitDir.listFiles();
+        if (jfs != null && jfs.length > 0) {
+            long aotBytes = 0, ovlBytes = 0;
+            for (File jf : jfs) {
+                if (jf == null || !jf.isFile()) continue;
+                if (jf.getName().contains("-aot-")) aotBytes += jf.length();
+                else if (jf.getName().endsWith(".bin")) ovlBytes += jf.length();
+            }
+            sb.append("JIT Cache: AOT=").append(aotBytes / (1024 * 1024)).append(" MiB, Overlay=")
+              .append(ovlBytes >= 1024 * 1024 ? (ovlBytes / (1024 * 1024)) + " MiB" : (ovlBytes / 1024) + " KiB").append('\n');
+        }
         sb.append("=================================================\n");
     }
 

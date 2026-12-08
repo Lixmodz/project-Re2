@@ -21,12 +21,15 @@
 void *hp_wsi_set_window(ANativeWindow *window);
 int hp_wsi_has_window(void);
 void hp_wsi_set_screen(uint32_t w, uint32_t h);
+void hp_wsi_set_hz(uint32_t hz);
 void hp_wsi_pause(int paused, int wait_ms);
 void hp_dxvk_save_pipeline_cache(void) __attribute__((weak));
 void re2LoadCustomVulkanDriver(const char *tempDir);
 const char *re2GetVulkanDriverSummary(void);
 const char *re2GetDetectedGpu(void);
 void w64_user32_set_screen(int w, int h);
+void w64_user32_set_hz(int hz);
+volatile int g_w64_paused = 0;
 void w64_user32_post_input(uint32_t msg, uint64_t wp, uint64_t lp);
 void w64_user32_key_state(int vk, int down);
 void w64_user32_mouse_pos(int x, int y);
@@ -128,6 +131,7 @@ static bool SDLCALL app_lifecycle_watch(void *userdata, SDL_Event *e)
 {
     (void)userdata;
     if (e->type == SDL_EVENT_WILL_ENTER_BACKGROUND) {
+        g_w64_paused = 1;
         if (g_astream) {
             SDL_PauseAudioStreamDevice(g_astream);
             SDL_ClearAudioStream(g_astream);
@@ -138,6 +142,7 @@ static bool SDLCALL app_lifecycle_watch(void *userdata, SDL_Event *e)
         if (hp_dxvk_save_pipeline_cache) hp_dxvk_save_pipeline_cache();
         w64_log("[android] paused (surface detached)");
     } else if (e->type == SDL_EVENT_DID_ENTER_FOREGROUND) {
+        g_w64_paused = 0;
         attach_surface();
         hp_wsi_pause(0, 0);
         if (g_astream) SDL_ResumeAudioStreamDevice(g_astream);
@@ -585,6 +590,11 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
     if (!preset || !*preset) preset = "balanced";
     w64_user32_set_screen(g_sw, g_sh);
     hp_wsi_set_screen((uint32_t)g_sw, (uint32_t)g_sh);
+    /* Report 48 Hz to DXGI/User32 when 48 FPS cap is selected so RE Engine's internal
+     * QPC frame scheduler does not snap 20.83 ms frames down to 30.0 fps on a 60 Hz grid. */
+    int disp_hz = (fps_cap == 48) ? 48 : 60;
+    w64_user32_set_hz(disp_hz);
+    hp_wsi_set_hz((uint32_t)disp_hz);
     char scr[32];
     snprintf(scr, sizeof scr, "%dx%d", g_sw, g_sh);
     setenv("W64_SCREEN", scr, 1);

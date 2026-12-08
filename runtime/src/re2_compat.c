@@ -470,6 +470,7 @@ typedef struct {
     mf_attr_kv_t kv[32];
     uint8_t wfx[24]; /* WAVEFORMATEX for IMFAudioMediaType::GetAudioFormat */
     uint32_t frame_idx;
+    uint32_t total_delivered;
     int is_audio;
     int audio_disabled;
     int first_logged;
@@ -578,7 +579,7 @@ static void mf_Release_(CPU *c)
     int32_t r = __atomic_sub_fetch(&o->refs, 1, __ATOMIC_ACQ_REL);
     if (r <= 0) {
         if (o->kind == 2)
-            w64_log("[mf] IMFSourceReader::Release %p destroyed (delivered %u samples)", (void *)o, o->frame_idx);
+            w64_log("[mf] IMFSourceReader::Release %p destroyed (delivered %u samples)", (void *)o, o->total_delivered);
         free(o);
         RET(0);
     }
@@ -749,7 +750,7 @@ static void mf_sr_ReadSample_(CPU *c)
             sr->first_logged = 1;
             w64_log("[mf] shim reader %p delivering first sample (audio, stream=%#x)", (void *)sr, stream);
         }
-        if (sr) sr->frame_idx++;
+        if (sr) { sr->frame_idx++; sr->total_delivered++; }
         mf_obj_t *samp = mf_new_obj(4, g_mf_vt_sample);
         samp->is_audio = 1;
         if (pActual) wr32(pActual, 1u);
@@ -764,7 +765,7 @@ static void mf_sr_ReadSample_(CPU *c)
             sr->first_logged = 1;
             w64_log("[mf] shim reader %p delivering first sample (audio prime, stream=%#x)", (void *)sr, stream);
         }
-        if (sr) sr->frame_idx++;
+        if (sr) { sr->frame_idx++; sr->total_delivered++; }
         mf_obj_t *samp = mf_new_obj(4, g_mf_vt_sample);
         samp->is_audio = 1;
         if (pActual) wr32(pActual, 1u);
@@ -780,7 +781,7 @@ static void mf_sr_ReadSample_(CPU *c)
             w64_log("[mf] shim reader %p delivering first sample (video, stream=%#x)", (void *)sr, stream);
         }
         uint32_t vframe = (req_any && idx > 0u) ? (idx - 1u) : idx;
-        if (sr) sr->frame_idx++;
+        if (sr) { sr->frame_idx++; sr->total_delivered++; }
         mf_obj_t *samp = mf_new_obj(4, g_mf_vt_sample);
         samp->is_audio = 0;
         if (pActual) wr32(pActual, 0u);

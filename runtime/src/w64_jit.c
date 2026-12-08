@@ -13,6 +13,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 /* ---- exact C ABI matching jit/src/cpu.rs ---- */
 #define SE_OK 0
@@ -84,6 +85,7 @@ extern void w64_jit_stats(uint64_t *compiled_out, uint64_t *cached_out);
 
 extern void dispatch(CPU *c, uint64_t target);
 extern volatile int g_w64_prof_enabled;
+extern volatile int g_w64_paused __attribute__((weak));
 extern int w64_native_call_fast_r(uint64_t *r, uint8_t (*xmm)[16], uint64_t fn);
 extern uint64_t w64_qpc(void);
 extern uint32_t w64_ucrt_rand_fast(void);
@@ -187,16 +189,40 @@ static inline int se_hle_fast(SeCpu *sc, uint64_t target)
             memset((void *)(uintptr_t)sc->r[1], (int)(sc->r[2] & 0xFFu), (size_t)sc->r[8]);
         sc->r[0] = sc->r[1];
         break;
-    case W64_HLE_FAST_MEMCPY:
-        if (sc->r[1] && sc->r[2] && sc->r[8])
-            memcpy((void *)(uintptr_t)sc->r[1], (const void *)(uintptr_t)sc->r[2], (size_t)sc->r[8]);
-        sc->r[0] = sc->r[1];
+    case W64_HLE_FAST_MEMCPY: {
+        uint64_t dst = sc->r[1], src = sc->r[2], len = sc->r[8];
+        if (__builtin_expect(dst && src && len, 1)) {
+            uint8_t *d = (uint8_t *)(uintptr_t)dst;
+            const uint8_t *s = (const uint8_t *)(uintptr_t)src;
+            if (len <= 16) {
+                if (len == 16) { uint64_t a, b; memcpy(&a, s, 8); memcpy(&b, s + 8, 8); memcpy(d, &a, 8); memcpy(d + 8, &b, 8); }
+                else if (len == 8) { uint64_t a; memcpy(&a, s, 8); memcpy(d, &a, 8); }
+                else if (len == 4) { uint32_t a; memcpy(&a, s, 4); memcpy(d, &a, 4); }
+                else memcpy(d, s, (size_t)len);
+            } else {
+                memcpy(d, s, (size_t)len);
+            }
+        }
+        sc->r[0] = dst;
         break;
-    case W64_HLE_FAST_MEMMOVE:
-        if (sc->r[1] && sc->r[2] && sc->r[8])
-            memmove((void *)(uintptr_t)sc->r[1], (const void *)(uintptr_t)sc->r[2], (size_t)sc->r[8]);
-        sc->r[0] = sc->r[1];
+    }
+    case W64_HLE_FAST_MEMMOVE: {
+        uint64_t dst = sc->r[1], src = sc->r[2], len = sc->r[8];
+        if (__builtin_expect(dst && src && len, 1)) {
+            uint8_t *d = (uint8_t *)(uintptr_t)dst;
+            const uint8_t *s = (const uint8_t *)(uintptr_t)src;
+            if (len <= 16 && (dst - src >= len)) {
+                if (len == 16) { uint64_t a, b; memcpy(&a, s, 8); memcpy(&b, s + 8, 8); memcpy(d, &a, 8); memcpy(d + 8, &b, 8); }
+                else if (len == 8) { uint64_t a; memcpy(&a, s, 8); memcpy(d, &a, 8); }
+                else if (len == 4) { uint32_t a; memcpy(&a, s, 4); memcpy(d, &a, 4); }
+                else memcpy(d, s, (size_t)len);
+            } else {
+                memmove(d, s, (size_t)len);
+            }
+        }
+        sc->r[0] = dst;
         break;
+    }
     case W64_HLE_FAST_MEMCMP:
         sc->r[0] = (uint32_t)(sc->r[8] ? memcmp((const void *)(uintptr_t)sc->r[1], (const void *)(uintptr_t)sc->r[2], (size_t)sc->r[8]) : 0);
         break;
@@ -270,6 +296,8 @@ static inline int se_hle_fast(SeCpu *sc, uint64_t target)
     case W64_HLE_FAST_WAKE_ALL_CV: w64_wake_all_cv_fast(sc->r[1]); break;
     case W64_HLE_FAST_GET_TID:     sc->r[0] = (uint32_t)w64_thread_id(); break;
     case W64_HLE_FAST_QPC:
+        if (__builtin_expect(&g_w64_paused && g_w64_paused, 0))
+            usleep(2000);
         if (sc->r[1]) wr64(sc->r[1], w64_qpc());
         sc->r[0] = 1;
         break;
@@ -345,11 +373,12 @@ static int32_t se_dispatch_bridge(SeCpu *sc, uint64_t target)
         CPU *pc = (CPU *)sc->execution_context;
         if (pc) pc->rip = ret_addr;
     }
-    if (__builtin_expect(w64_native_call_fast_r(sc->r, sc->xmm, target), 1)) {
-        sc->rip = ret_addr;
-        return SE_OK;
-    }
-    if (__builtin_expect(se_hle_fast(sc, target), 1)) {
+    if (W64_IS_SENTINEL(target)) {
+        if (__builtin_expect(se_hle_fast(sc, target), 1)) {
+            sc->rip = ret_addr;
+            return SE_OK;
+        }
+    } else if (__builtin_expect(w64_native_call_fast_r(sc->r, sc->xmm, target), 1)) {
         sc->rip = ret_addr;
         return SE_OK;
     }

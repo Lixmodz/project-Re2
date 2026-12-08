@@ -27,6 +27,7 @@ static void screen_init(void)
     if (s) sscanf(s, "%dx%d", &g_sw, &g_sh);
 }
 void w64_user32_set_screen(int w, int h) { screen_init(); g_sw = w; g_sh = h; }
+void w64_user32_set_hz(int hz) { screen_init(); if (hz >= 24 && hz <= 240) g_hz = hz; }
 
 /* ------------------------------------------------------------------ classes + windows */
 typedef struct { uint16_t atom; char name[128]; uint64_t wndproc; int extra; } wclass_t;

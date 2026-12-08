@@ -95,15 +95,26 @@ pub fn write_aot_bundle(
     Ok(bytes)
 }
 
+struct LoadResult {
+    header_ok: bool,
+    loaded: usize,
+    valid_len: u64,
+    skipped_dups: usize,
+    kept_raw: Vec<u8>,
+}
+
 fn load_cache_file(
     path: &Path,
     pe_size: u64,
     arena: &WxArena,
     nt_table: &CodeTable,
-) -> (bool, usize, u64) {
+    skip_existing: bool,
+) -> LoadResult {
     let mut loaded = 0usize;
     let mut valid_len = 0u64;
     let mut header_ok = false;
+    let mut skipped_dups = 0usize;
+    let mut kept_raw: Vec<u8> = Vec::new();
 
     if let Ok(mut f) = File::open(path) {
         let mut hdr = [0u8; 24];
@@ -161,6 +172,16 @@ fn load_cache_file(
                 if f.read_exact(&mut code_buf).is_err() {
                     break;
                 }
+                valid_len += 24 + (reloc_count as u64) * 8 + (code_len as u64);
+                if skip_existing && nt_table.get_tagged(va).is_some() {
+                    skipped_dups += 1;
+                    continue;
+                }
+                if skip_existing {
+                    kept_raw.extend_from_slice(&rec_hdr);
+                    kept_raw.extend_from_slice(&rel_buf);
+                    kept_raw.extend_from_slice(&code_buf);
+                }
                 let mut relocs = Vec::with_capacity(reloc_count);
                 for i in 0..reloc_count {
                     let off = u32::from_le_bytes(rel_buf[i * 8..i * 8 + 4].try_into().unwrap());
@@ -173,19 +194,18 @@ fn load_cache_file(
                 pending_bytes += code_buf.len();
                 pending_meta.push((va, flags));
                 pending_code.push(code_buf);
-                valid_len += 24 + (reloc_count as u64) * 8 + (code_len as u64);
                 if pending_bytes >= 16 * 1024 * 1024 {
                     if !flush_batch(&mut pending_meta, &mut pending_code, &mut pending_bytes, &mut loaded) {
-                        return (false, loaded, 0);
+                        return LoadResult { header_ok: false, loaded, valid_len: 0, skipped_dups, kept_raw: Vec::new() };
                     }
                 }
             }
             if !flush_batch(&mut pending_meta, &mut pending_code, &mut pending_bytes, &mut loaded) {
-                return (false, loaded, 0);
+                return LoadResult { header_ok: false, loaded, valid_len: 0, skipped_dups, kept_raw: Vec::new() };
             }
         }
     }
-    (header_ok, loaded, valid_len)
+    LoadResult { header_ok, loaded, valid_len, skipped_dups, kept_raw }
 }
 
 /// Find the highest-capability compatible bundled AOT file in `dir`:
@@ -265,26 +285,28 @@ impl DiskCache {
 
         // 1. Load optional read-only Self-Build AOT bundle first (if seeded from APK assets/aot/).
         let aot_loaded = if let Some(aot_path) = find_compatible_aot_bundle(&dir, arch, caps, tso, pe_sha16) {
-            let (_, n, bytes) = load_cache_file(&aot_path, pe_size, arena, nt_table);
-            if n > 0 {
+            let res = load_cache_file(&aot_path, pe_size, arena, nt_table, false);
+            if res.loaded > 0 {
                 eprintln!(
                     "[jit] aot bundle path={} loaded={} bytes={}",
                     aot_path.display(),
-                    n,
-                    bytes
+                    res.loaded,
+                    res.valid_len
                 );
             }
-            n
+            res.loaded
         } else {
             0
         };
 
-        // 2. Load mutable Lazy-JIT cache on top (any unharvested functions append here).
+        // 2. Load mutable Lazy-JIT cache on top (skipping any VAs already covered by AOT so old
+        //    Lazy-JIT code never overwrites AOT or wastes hundreds of MiB of RWX RAM / swap).
         let path = dir.join(format!("re2jit-v{CACHE_VERSION}-{arch}-c{caps}-t{tso}-{pe_sha16}.bin"));
-        let (header_ok, jit_loaded, valid_len) = load_cache_file(&path, pe_size, arena, nt_table);
-        let loaded = aot_loaded + jit_loaded;
+        let res = load_cache_file(&path, pe_size, arena, nt_table, aot_loaded > 0);
+        let loaded = aot_loaded + res.loaded;
+        let mut valid_len = res.valid_len;
 
-        let writer = if header_ok {
+        let writer = if res.header_ok && res.skipped_dups == 0 {
             let mut f = OpenOptions::new().read(true).write(true).open(&path).ok();
             if let Some(ref mut file) = f {
                 let _ = file.set_len(valid_len);
@@ -292,6 +314,7 @@ impl DiskCache {
             }
             f
         } else {
+            // Fresh cache or compacting an old Lazy-JIT cache that had AOT-covered duplicates.
             let mut f = OpenOptions::new()
                 .create(true)
                 .truncate(true)
@@ -304,8 +327,17 @@ impl DiskCache {
                 hdr[8..12].copy_from_slice(&CACHE_VERSION.to_le_bytes());
                 hdr[12..16].copy_from_slice(&(HELPER_COUNT as u32).to_le_bytes());
                 hdr[16..24].copy_from_slice(&pe_size.to_le_bytes());
-                if file.write_all(&hdr).is_err() {
+                if file.write_all(&hdr).is_err() || (!res.kept_raw.is_empty() && file.write_all(&res.kept_raw).is_err()) {
                     f = None;
+                } else {
+                    let new_len = 24u64 + (res.kept_raw.len() as u64);
+                    if res.skipped_dups > 0 {
+                        eprintln!(
+                            "[jit] compacted overlay cache: dropped {} AOT-covered duplicates ({} -> {} bytes)",
+                            res.skipped_dups, valid_len, new_len
+                        );
+                    }
+                    valid_len = new_len;
                 }
             }
             f

@@ -2056,9 +2056,28 @@ static uint64_t filetime_now(void)
     clock_gettime(CLOCK_REALTIME, &ts);
     return EPOCH_DIFF_100NS + (uint64_t)ts.tv_sec * 10000000ull + (uint64_t)ts.tv_nsec / 100;
 }
-/* 10 MHz ticks since process start, offset by one hour like a freshly booted PC */
+/* 10 MHz ticks since process start, offset by one hour like a freshly booted PC.
+ * On ARM64, read CNTVCT_EL0 directly (2 cycles, zero vDSO/syscall overhead). */
 uint64_t w64_qpc(void)
 {
+#if defined(__aarch64__)
+    static uint64_t cnt0 = 0, mul = 0;
+    uint64_t cnt;
+    __asm__ __volatile__("mrs %0, cntvct_el0" : "=r"(cnt));
+    if (__builtin_expect(!mul, 0)) {
+        uint64_t freq = 0;
+        __asm__ __volatile__("mrs %0, cntfrq_el0" : "=r"(freq));
+        if (freq > 0) {
+            cnt0 = cnt;
+            mul = (uint64_t)((((unsigned __int128)10000000ull << 32) + (freq >> 1)) / freq);
+            return 36000000000ull;
+        }
+    }
+    if (__builtin_expect(mul != 0, 1)) {
+        uint64_t delta = cnt - cnt0;
+        return (uint64_t)(((unsigned __int128)delta * mul) >> 32) + 36000000000ull;
+    }
+#endif
     static uint64_t t0;
     uint64_t n = w64_now_ns();
     if (!t0) t0 = n;

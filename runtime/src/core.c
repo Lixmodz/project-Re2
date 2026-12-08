@@ -230,12 +230,92 @@ uint64_t w64_hostfn(const char *name, w64_fn fn)
 
 /* An IAT slot of a lifted module that goes to the host: its own sentinel, named after the import
  * (fn NULL when the runtime does not implement it). */
+uint8_t g_w64_hle_fast[W64_SENT_SLOTS];
+
+static uint8_t classify_hle_fast(const char *name)
+{
+    if (!name) return W64_HLE_FAST_NONE;
+    switch (name[0]) {
+    case 'm':
+        if (!strcmp(name, "memset"))  return W64_HLE_FAST_MEMSET;
+        if (!strcmp(name, "memcpy"))  return W64_HLE_FAST_MEMCPY;
+        if (!strcmp(name, "memmove")) return W64_HLE_FAST_MEMMOVE;
+        if (!strcmp(name, "memcmp"))  return W64_HLE_FAST_MEMCMP;
+        break;
+    case 's':
+        if (!strcmp(name, "sqrtf")) return W64_HLE_FAST_SQRTF;
+        if (!strcmp(name, "sinf"))  return W64_HLE_FAST_SINF;
+        if (!strcmp(name, "sqrt"))  return W64_HLE_FAST_SQRT;
+        if (!strcmp(name, "sin"))   return W64_HLE_FAST_SIN;
+        break;
+    case 'p':
+        if (!strcmp(name, "powf")) return W64_HLE_FAST_POWF;
+        break;
+    case 'f':
+        if (!strcmp(name, "floorf")) return W64_HLE_FAST_FLOORF;
+        if (!strcmp(name, "fmodf"))  return W64_HLE_FAST_FMODF;
+        if (!strcmp(name, "fabsf"))  return W64_HLE_FAST_FABSF;
+        break;
+    case 'c':
+        if (!strcmp(name, "ceilf")) return W64_HLE_FAST_CEILF;
+        if (!strcmp(name, "cosf"))  return W64_HLE_FAST_COSF;
+        if (!strcmp(name, "cos"))   return W64_HLE_FAST_COS;
+        break;
+    case 'e':
+        if (!strcmp(name, "expf")) return W64_HLE_FAST_EXPF;
+        break;
+    case 'l':
+        if (!strcmp(name, "logf")) return W64_HLE_FAST_LOGF;
+        if (!strcmp(name, "ldiv")) return W64_HLE_FAST_LDIV;
+        break;
+    case 'a':
+        if (!strcmp(name, "atan2f")) return W64_HLE_FAST_ATAN2F;
+        if (!strcmp(name, "asinf"))  return W64_HLE_FAST_ASINF;
+        if (!strcmp(name, "acosf"))  return W64_HLE_FAST_ACOSF;
+        if (!strcmp(name, "atanf"))  return W64_HLE_FAST_ATANF;
+        break;
+    case 't':
+        if (!strcmp(name, "tanf")) return W64_HLE_FAST_TANF;
+        break;
+    case 'r':
+        if (!strcmp(name, "rand")) return W64_HLE_FAST_RAND;
+        break;
+    case 'G':
+        if (!strcmp(name, "GetCurrentThreadId")) return W64_HLE_FAST_GET_TID;
+        break;
+    case 'Q':
+        if (!strcmp(name, "QueryPerformanceCounter")) return W64_HLE_FAST_QPC;
+        break;
+    case 'E':
+        if (!strcmp(name, "EnterCriticalSection")) return W64_HLE_FAST_ENTER_CS;
+        break;
+    case 'L':
+        if (!strcmp(name, "LeaveCriticalSection")) return W64_HLE_FAST_LEAVE_CS;
+        break;
+    case 'A':
+        if (!strcmp(name, "AcquireSRWLockShared"))    return W64_HLE_FAST_ACQ_SRW_S;
+        if (!strcmp(name, "AcquireSRWLockExclusive")) return W64_HLE_FAST_ACQ_SRW_X;
+        break;
+    case 'R':
+        if (!strcmp(name, "ReleaseSRWLockShared"))    return W64_HLE_FAST_REL_SRW_S;
+        if (!strcmp(name, "ReleaseSRWLockExclusive")) return W64_HLE_FAST_REL_SRW_X;
+        break;
+    case 'W':
+        if (!strcmp(name, "WakeConditionVariable"))    return W64_HLE_FAST_WAKE_CV;
+        if (!strcmp(name, "WakeAllConditionVariable")) return W64_HLE_FAST_WAKE_ALL_CV;
+        break;
+    }
+    return W64_HLE_FAST_NONE;
+}
+
 uint32_t w64_import_slot(const char *dll, const char *name)
 {
     pthread_mutex_lock(&g_slot_mu);
     if (g_nslots >= W64_SENT_SLOTS) { pthread_mutex_unlock(&g_slot_mu); w64_fatal(NULL, "out of host-function slots"); }
     uint32_t i = g_nslots++;
     g_slots[i].fn = w64_find(dll, name); g_slots[i].name = name; g_slots[i].dll = dll;
+    uint8_t fk = (g_slots[i].fn && !w64_trace) ? classify_hle_fast(name) : W64_HLE_FAST_NONE;
+    __atomic_store_n(&g_w64_hle_fast[i], fk, __ATOMIC_RELEASE);
     pthread_mutex_unlock(&g_slot_mu);
     return i;
 }
@@ -773,7 +853,7 @@ static long read_sysfs_long(const char *path)
     return v;
 }
 
-static void log_sys_snapshot(void)
+static void log_sys_snapshot(uint64_t *jit_out, uint64_t *com_out)
 {
     long rss_kb = 0, swap_kb = 0, thr_cnt = 0;
     FILE *f = fopen("/proc/self/status", "r");
@@ -792,6 +872,8 @@ static void log_sys_snapshot(void)
     extern void w64_jit_stats(uint64_t *compiled_out, uint64_t *cached_out);
     w64_jit_stats(&jit_comp, &jit_cached);
 #endif
+    if (jit_out) *jit_out = jit_comp;
+    if (com_out) *com_out = com_n;
     long c0 = read_sysfs_long("/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq");
     long c2 = read_sysfs_long("/sys/devices/system/cpu/cpu2/cpufreq/scaling_cur_freq");
     long c7 = read_sysfs_long("/sys/devices/system/cpu/cpu7/cpufreq/scaling_cur_freq");
@@ -812,11 +894,13 @@ static void log_sys_snapshot(void)
 static void *profiler(void *arg)
 {
     /* Lightweight 250 Hz sampling profiler (dumps every 30 s): top ACTIVE guest functions &
-     * host imports (excluding idle waits), per-thread active %, main-thread top 15, and
-     * process/JIT/COM/CPU/thermal snapshot ([sys]). */
+     * host imports (excluding idle waits), per-thread active %, main-thread top 15,
+     * process/JIT/COM/CPU/thermal snapshot ([sys]), and sleeping-thread stall dump ([prof-wait]). */
     (void)arg;
     uint64_t last = w64_now_ns(), total = 0, active = 0, main_act = 0;
     uint64_t thr_act[256] = { 0 }, thr_tot[256] = { 0 };
+    uint64_t prev_jit = 0;
+    int flat_jit_windows = 0;
     for (;;) {
         usleep(4000);
         pthread_mutex_lock(&g_slot_mu);
@@ -853,7 +937,11 @@ static void *profiler(void *arg)
                         top[k] = g_prof[h].va; topn[k] = g_prof[h].n; break;
                     }
             }
-            log_sys_snapshot();
+            uint64_t cur_jit = 0, cur_com = 0;
+            log_sys_snapshot(&cur_jit, &cur_com);
+            if (cur_jit > 0 && cur_jit == prev_jit) flat_jit_windows++;
+            else flat_jit_windows = 0;
+            prev_jit = cur_jit;
             w64_log("[prof] %llu active / %llu total samples (%d live threads)",
                     (unsigned long long)active, (unsigned long long)total, g_live_threads);
             for (int i = 0; i < g_nthreads && i < 256; i++) {
@@ -861,6 +949,21 @@ static void *profiler(void *arg)
                     w64_log("[prof-thr] idx=%d tid=%#llx active=%llu/%llu (%.0f%%)",
                             i, (unsigned long long)g_threads[i].tid, (unsigned long long)thr_act[i],
                             (unsigned long long)thr_tot[i], 100.0 * (double)thr_act[i] / (double)thr_tot[i]);
+            }
+            if (flat_jit_windows >= 2) {
+                /* Possible loading stall/deadlock: snapshot every waiting thread's host wait API and caller RIP. */
+                pthread_mutex_lock(&g_slot_mu);
+                for (int i = 0; i < g_nthreads && i < 256; i++) {
+                    treg_t *t = &g_threads[i];
+                    if (!t->c || !thr_tot[i] || thr_act[i] * 20 >= thr_tot[i]) continue;
+                    int64_t sl = t->slot;
+                    const char *nm = (sl >= 0 && sl < (int64_t)W64_SENT_SLOTS && g_slots[sl].name) ? g_slots[sl].name : "guest";
+                    uint64_t rip = t->c->rip;
+                    uint64_t a0 = t->c->rcx;
+                    w64_log("[prof-wait] idx=%d tid=%#llx in=%s caller=%#llx a0=%#llx",
+                            i, (unsigned long long)t->tid, nm, (unsigned long long)rip, (unsigned long long)a0);
+                }
+                pthread_mutex_unlock(&g_slot_mu);
             }
             for (int k = 0; k < 15 && top[k]; k++) {
                 uint64_t va = top[k];

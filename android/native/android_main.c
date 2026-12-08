@@ -551,7 +551,8 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
     if (rs) sscanf(rs, "%dx%d", &g_sw, &g_sh);
     if (g_sw < g_sh) { int t = g_sw; g_sw = g_sh; g_sh = t; }
     const char *fps_env = getenv("W64_FPS_CAP");
-    int fps_cap = (fps_env && atoi(fps_env) == 30) ? 30 : 60;
+    int parsed_fps = (fps_env && *fps_env) ? atoi(fps_env) : 60;
+    int fps_cap = (parsed_fps == 30 || parsed_fps == 48 || parsed_fps == 60) ? parsed_fps : 60;
     const char *preset = getenv("W64_GFX_PRESET");
     if (!preset || !*preset) preset = "balanced";
     w64_user32_set_screen(g_sw, g_sh);
@@ -564,11 +565,13 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
     /* Self-describing startup diagnostic header (also persisted for 1-Tap Copy Log). */
     w64_log("[diag] GPU: %s", re2GetDetectedGpu());
     w64_log("[diag] %s", re2GetVulkanDriverSummary());
-    w64_log("[diag] Render: %dx%d | Preset: %s | FPS cap: %d | CPU: %s | Shaders: %s | Telemetry: %s | HUD: %s | Turbo: %s | JIT: re2jit-v4",
+    w64_log("[diag] Render: %dx%d | Preset: %s | FPS cap: %d | CPU: %s | Shaders: %s | Interlaced: %s | Telemetry: %s | GpuProf: %s | HUD: %s | Turbo: %s | JIT: re2jit-v4",
             g_sw, g_sh, preset, fps_cap,
             getenv("W64_NCPU") && *getenv("W64_NCPU") ? getenv("W64_NCPU") : "auto",
             getenv("HP_DXVK_ASYNC_THREADS") && *getenv("HP_DXVK_ASYNC_THREADS") ? getenv("HP_DXVK_ASYNC_THREADS") : "2",
+            (getenv("HP_RE2_INTERLACED") && *getenv("HP_RE2_INTERLACED")) ? (atoi(getenv("HP_RE2_INTERLACED")) ? "on" : "off") : "auto",
             (getenv("W64_PROF") && atoi(getenv("W64_PROF")) != 0) ? "on" : "off",
+            (getenv("HP_GPU_PROF") && atoi(getenv("HP_GPU_PROF")) != 0) ? "on" : "off",
             (getenv("DXVK_HUD") && *getenv("DXVK_HUD")) ? getenv("DXVK_HUD") : "off",
             (getenv("RE2_ADRENO_TURBO") && atoi(getenv("RE2_ADRENO_TURBO")) != 0) ? "on" : "off");
     w64_log("[diag] Game: %s | User: %s | Saves: %s", w64_gamedir, w64_userdir,

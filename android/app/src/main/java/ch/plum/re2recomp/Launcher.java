@@ -41,20 +41,22 @@ public class Launcher extends Activity {
     static final String PREFS = "re2recomp";
     static final String PREF_RES = "res_mode";     // 540 | 720 | 900 | native
     static final String PREF_PRESET = "gfx_preset"; // low | balanced | high
-    static final String PREF_FPS = "fps_cap";      // 30 | 60
+    static final String PREF_FPS = "fps_cap";      // 30 | 48 | 60
     static final String PREF_TOUCH = "touch_mode"; // auto | on | off
     static final String PREF_FPS_HUD = "fps_hud";
     static final String PREF_ADRENO_TURBO = "adreno_turbo";
     static final String PREF_PERF_LOG = "perf_log";
-    static final String PREF_CPU_CORES = "cpu_cores";         // 6 | 4 | 8
+    static final String PREF_CPU_CORES = "cpu_cores";         // auto | 6 | 4 | 8
     static final String PREF_SHADER_THREADS = "shader_threads"; // 2 | 4
-    static final String PREF_ASPECT = "aspect_mode";          // full | 16_9
+    static final String PREF_ASPECT = "aspect_mode";          // full | 16_9 | 16_10 | 4_3
+    static final String PREF_INTERLACED = "interlaced_mode";  // auto | on | off
+    static final String PREF_GPU_PROF = "gpu_prof";
 
     private TextView status, helpView;
     private ProgressBar bar;
     private Button play, importBtn, packBtn, cancelBtn;
     private Button presetBtn, resBtn, fpsBtn, touchBtn, drvBtn, importDrvBtn, removeDrvBtn, clearJitBtn, copyLogBtn;
-    private Button hudBtn, turboBtn, perfLogBtn, cpuBtn, shaderBtn, aspectBtn;
+    private Button hudBtn, turboBtn, perfLogBtn, cpuBtn, shaderBtn, aspectBtn, interlacedBtn, gpuProfBtn;
     private android.os.ParcelFileDescriptor packFd;
     private GameImporter importer;
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -210,7 +212,8 @@ public class Launcher extends Activity {
         resBtn.setText(getString(R.string.setting_res, getString(resStr)));
 
         int fps = p.getInt(PREF_FPS, defaultFps());
-        fpsBtn.setText(getString(R.string.setting_fps, getString(fps == 30 ? R.string.fps_30 : R.string.fps_60)));
+        int fpsStr = (fps == 30) ? R.string.fps_30 : (fps == 48) ? R.string.fps_48 : R.string.fps_60;
+        fpsBtn.setText(getString(R.string.setting_fps, getString(fpsStr)));
 
         String touch = p.getString(PREF_TOUCH, "auto");
         int tStr = R.string.touch_auto;
@@ -234,7 +237,20 @@ public class Launcher extends Activity {
         String sh = p.getString(PREF_SHADER_THREADS, "2");
         shaderBtn.setText(getString(R.string.setting_shader_threads, sh));
         String asp = p.getString(PREF_ASPECT, "full");
-        aspectBtn.setText(getString(R.string.setting_aspect, getString("16_9".equals(asp) ? R.string.aspect_16_9 : R.string.aspect_full)));
+        int aspStr = R.string.aspect_full;
+        if ("16_9".equals(asp)) aspStr = R.string.aspect_16_9;
+        else if ("16_10".equals(asp)) aspStr = R.string.aspect_16_10;
+        else if ("4_3".equals(asp)) aspStr = R.string.aspect_4_3;
+        aspectBtn.setText(getString(R.string.setting_aspect, getString(aspStr)));
+
+        String il = p.getString(PREF_INTERLACED, "auto");
+        int ilStr = R.string.opt_auto;
+        if ("on".equals(il)) ilStr = R.string.opt_on;
+        else if ("off".equals(il)) ilStr = R.string.opt_off;
+        interlacedBtn.setText(getString(R.string.setting_interlaced, getString(ilStr)));
+
+        boolean gprof = p.getBoolean(PREF_GPU_PROF, false);
+        gpuProfBtn.setText(getString(R.string.setting_gpu_prof, getString(gprof ? R.string.opt_on : R.string.opt_off)));
     }
 
     private void cycleDriver() {
@@ -433,7 +449,8 @@ public class Launcher extends Activity {
         fpsBtn = new Button(this);
         fpsBtn.setOnClickListener(v -> {
             SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
-            int next = p.getInt(PREF_FPS, defaultFps()) == 60 ? 30 : 60;
+            int cur = p.getInt(PREF_FPS, defaultFps());
+            int next = (cur == 60) ? 48 : (cur == 48) ? 30 : 60;
             p.edit().putInt(PREF_FPS, next).apply();
             updateSettingButtons();
         });
@@ -525,7 +542,7 @@ public class Launcher extends Activity {
         aspectBtn.setOnClickListener(v -> {
             SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
             String cur = p.getString(PREF_ASPECT, "full");
-            String next = "full".equals(cur) ? "16_9" : "full";
+            String next = "full".equals(cur) ? "16_9" : "16_9".equals(cur) ? "16_10" : "16_10".equals(cur) ? "4_3" : "full";
             p.edit().putString(PREF_ASPECT, next).apply();
             updateSettingButtons();
         });
@@ -533,6 +550,27 @@ public class Launcher extends Activity {
         settingsRow4.addView(shaderBtn, wp);
         settingsRow4.addView(aspectBtn, wp);
         col.addView(settingsRow4);
+
+        LinearLayout settingsRow5 = new LinearLayout(this);
+        settingsRow5.setOrientation(LinearLayout.HORIZONTAL);
+        settingsRow5.setPadding(0, dp(6), 0, 0);
+        interlacedBtn = new Button(this);
+        interlacedBtn.setOnClickListener(v -> {
+            SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
+            String cur = p.getString(PREF_INTERLACED, "auto");
+            String next = "auto".equals(cur) ? "on" : "on".equals(cur) ? "off" : "auto";
+            p.edit().putString(PREF_INTERLACED, next).apply();
+            updateSettingButtons();
+        });
+        gpuProfBtn = new Button(this);
+        gpuProfBtn.setOnClickListener(v -> {
+            SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
+            p.edit().putBoolean(PREF_GPU_PROF, !p.getBoolean(PREF_GPU_PROF, false)).apply();
+            updateSettingButtons();
+        });
+        settingsRow5.addView(interlacedBtn, wp);
+        settingsRow5.addView(gpuProfBtn, wp);
+        col.addView(settingsRow5);
         updateSettingButtons();
 
         LinearLayout toolsRow = new LinearLayout(this);
@@ -670,6 +708,8 @@ public class Launcher extends Activity {
         i.putExtra("cpu_cores", p.getString(PREF_CPU_CORES, "auto"));
         i.putExtra("shader_threads", p.getString(PREF_SHADER_THREADS, "2"));
         i.putExtra("aspect_mode", p.getString(PREF_ASPECT, "full"));
+        i.putExtra("interlaced_mode", p.getString(PREF_INTERLACED, "auto"));
+        i.putExtra("gpu_prof", p.getBoolean(PREF_GPU_PROF, false));
         VulkanDriverManager.CustomDriver cd = VulkanDriverManager.findSelected(this, p);
         if (cd != null) {
             i.putExtra("vk_driver", "custom");

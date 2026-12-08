@@ -115,9 +115,10 @@ typedef uint64_t (*ncall8_t)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, u
 typedef uint64_t (*ncall_t)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t,
                             uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 
-/* Zero-copy fast path for hot DXVK COM calls directly on SeCpu.r[16] (NK_REG4 / NK_REG8),
+/* Zero-copy fast path for hot DXVK COM calls directly on SeCpu.r[16]/xmm[16]
+ * (NK_REG4, NK_REG8, NK_CLEAR_DSV, NK_SET_MINLOD, NK_GET_MINLOD),
  * avoiding 768-byte SeCpu<->CPU + XMM copy on thousands of per-frame D3D11 calls. */
-int w64_native_call_fast_r(uint64_t *r, uint64_t fn)
+int w64_native_call_fast_r(uint64_t *r, uint8_t (*xmm)[16], uint64_t fn)
 {
     if (__builtin_expect(!g_code_hi || fn < g_code_lo || fn >= g_code_hi, 0))
         return 0;
@@ -152,6 +153,37 @@ int w64_native_call_fast_r(uint64_t *r, uint64_t fn)
         uint64_t sp = r[4];
         r[0] = ((ncall8_t)(uintptr_t)fn)(r[1], r[2], r[8], r[9],
                                          rd64(sp + 0x28), rd64(sp + 0x30), rd64(sp + 0x38), rd64(sp + 0x40));
+        r[4] += 8;
+        return 1;
+    }
+    if (__builtin_expect(kind == NK_CLEAR_DSV, 0)) {
+        if (__builtin_expect(g_w64_prof_enabled, 0))
+            __atomic_fetch_add(&g_w64_com_calls, 1, __ATOMIC_RELAXED);
+        float depth;
+        memcpy(&depth, xmm[3], 4);
+        ((void (*)(void *, void *, uint32_t, float, uint8_t))(uintptr_t)fn)(
+            (void *)(uintptr_t)r[1], (void *)(uintptr_t)r[2], (uint32_t)r[8],
+            depth, (uint8_t)rd64(r[4] + 0x28));
+        r[4] += 8;
+        return 1;
+    }
+    if (__builtin_expect(kind == NK_SET_MINLOD, 0)) {
+        if (__builtin_expect(g_w64_prof_enabled, 0))
+            __atomic_fetch_add(&g_w64_com_calls, 1, __ATOMIC_RELAXED);
+        float lod;
+        memcpy(&lod, xmm[2], 4);
+        ((void (*)(void *, void *, float))(uintptr_t)fn)(
+            (void *)(uintptr_t)r[1], (void *)(uintptr_t)r[2], lod);
+        r[4] += 8;
+        return 1;
+    }
+    if (__builtin_expect(kind == NK_GET_MINLOD, 0)) {
+        if (__builtin_expect(g_w64_prof_enabled, 0))
+            __atomic_fetch_add(&g_w64_com_calls, 1, __ATOMIC_RELAXED);
+        float res = ((float (*)(void *, void *))(uintptr_t)fn)(
+            (void *)(uintptr_t)r[1], (void *)(uintptr_t)r[2]);
+        memset(xmm[0], 0, 16);
+        memcpy(xmm[0], &res, 4);
         r[4] += 8;
         return 1;
     }
@@ -271,7 +303,12 @@ void hp_dxvk_log(int level, const char *line)
 #ifdef __ANDROID__
     static int min = -1;
     if (min < 0) { const char *e = getenv("HP_DXVK_LOG"); min = e && *e ? atoi(e) : 3; }   /* 2 = info */
-    if (level >= min) w64_log("[dxvk] %s", line);
+    if (level < min) return;
+    if (line && strstr(line, "CopyImage: Incompatible texel size")) {
+        static uint32_t s_copy_img_cnt = 0;
+        if (__atomic_add_fetch(&s_copy_img_cnt, 1, __ATOMIC_RELAXED) > 5) return;
+    }
+    w64_log("[dxvk] %s", line);
 #else
     (void)level; (void)line;
 #endif

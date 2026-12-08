@@ -53,6 +53,7 @@ typedef struct {
 
 static pthread_mutex_t g_xamu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t g_cbmu = PTHREAD_MUTEX_INITIALIZER;
+static __thread int t_xa_in_cb = 0;
 static pthread_cond_t g_xacv;
 static int g_xacv_ready;
 static xavoice_t g_voices[XA_MAX_VOICES];
@@ -154,11 +155,11 @@ static void *xa_mixer_thread(void *arg)
     int dev_frames = (sink_ok && w64_audio_sink_dev_frames) ? w64_audio_sink_dev_frames() : 1024;
     if (dev_frames < 256) dev_frames = 256;
     const int N = 256;          /* 5.33 ms — exact divisor of 512/1024/2048 */
-    /* Keep at least 3x device pull size queued so back-to-back AAudio/SDL3 device pulls
-     * never drain g_astream below dev_frames (which causes SDL3 to zero-pad partial buffers). */
-    int target_q = dev_frames * 3;
-    if (target_q < 4096) target_q = 4096;
-    const int LOW_Q = dev_frames + 1024;
+    /* Keep 4x device pull size (~120 ms) queued so back-to-back AAudio/SDL3 device pulls
+     * and heavy new-area JIT compilation bursts never drain g_astream below dev_frames. */
+    int target_q = dev_frames * 4;
+    if (target_q < 5120) target_q = 5120;
+    const int LOW_Q = dev_frames * 2;
     w64_log("[xaudio2] mixer thread started (%d Hz stereo, sink %s, dev_frames %d, target_q %d)",
             XA_RATE, sink_ok ? "SDL3" : "null", dev_frames, target_q);
     float mix[256 * 2];
@@ -168,7 +169,7 @@ static void *xa_mixer_thread(void *arg)
     struct timespec last_log;
     clock_gettime(CLOCK_MONOTONIC, &last_log);
     CPU *cb_cpu = NULL;
-    struct { int vi; uint64_t cb, ctx; } done_cbs[64];
+    struct { int vi; uint64_t cb, ctx; uint32_t flags; } done_cbs[64];
     struct { int vi; uint64_t cb; uint32_t bytes_req; } pass_cbs[64];
     uint64_t eng_cbs[XA_MAX_ENG_CBS];
     int was_active = 0;
@@ -214,6 +215,7 @@ static void *xa_mixer_thread(void *arg)
             }
             if (cb_cpu) {
                 pthread_mutex_lock(&g_cbmu);
+                t_xa_in_cb++;
                 for (int ei = 0; ei < neng; ei++) {
                     uint64_t vt = rd64(eng_cbs[ei]);
                     uint64_t fn = vt ? rd64(vt + 0) : 0; /* OnProcessingPassStart */
@@ -229,6 +231,7 @@ static void *xa_mixer_thread(void *arg)
                     uint64_t fn = vt ? rd64(vt + 0) : 0; /* OnVoiceProcessingPassStart(BytesRequired) */
                     if (fn) w64_call(cb_cpu, fn, 2, pass_cbs[pi].cb, (uint64_t)pass_cbs[pi].bytes_req);
                 }
+                t_xa_in_cb--;
                 pthread_mutex_unlock(&g_cbmu);
             }
         }
@@ -307,6 +310,7 @@ static void *xa_mixer_thread(void *arg)
                         done_cbs[ndone].vi = vi;
                         done_cbs[ndone].cb = v->callback;
                         done_cbs[ndone].ctx = b->context;
+                        done_cbs[ndone].flags = b->flags;
                         ndone++;
                     }
                     v->qh = (v->qh + 1) % XA_MAX_BUFS;
@@ -340,6 +344,7 @@ static void *xa_mixer_thread(void *arg)
                     done_cbs[ndone].vi = vi;
                     done_cbs[ndone].cb = v->callback;
                     done_cbs[ndone].ctx = b->context;
+                    done_cbs[ndone].flags = b->flags;
                     ndone++;
                 }
                 v->qh = (v->qh + 1) % XA_MAX_BUFS;
@@ -368,6 +373,7 @@ static void *xa_mixer_thread(void *arg)
             }
             if (cb_cpu) {
                 pthread_mutex_lock(&g_cbmu);
+                t_xa_in_cb++;
                 for (int ci = 0; ci < ndone; ci++) {
                     pthread_mutex_lock(&g_xamu);
                     const xavoice_t *v = &g_voices[done_cbs[ci].vi];
@@ -377,6 +383,10 @@ static void *xa_mixer_thread(void *arg)
                     uint64_t vt = rd64(done_cbs[ci].cb);
                     uint64_t fn = vt ? rd64(vt + 4 * 8) : 0; /* IXAudio2VoiceCallback::OnBufferEnd */
                     if (fn) w64_call(cb_cpu, fn, 2, done_cbs[ci].cb, done_cbs[ci].ctx);
+                    if (done_cbs[ci].flags & 0x0040u /* XAUDIO2_END_OF_STREAM */) {
+                        uint64_t se = vt ? rd64(vt + 2 * 8) : 0; /* IXAudio2VoiceCallback::OnStreamEnd */
+                        if (se) w64_call(cb_cpu, se, 1, done_cbs[ci].cb);
+                    }
                 }
                 for (int pi = 0; pi < npass; pi++) {
                     pthread_mutex_lock(&g_xamu);
@@ -393,6 +403,7 @@ static void *xa_mixer_thread(void *arg)
                     uint64_t fn = vt ? rd64(vt + 1 * 8) : 0; /* OnProcessingPassEnd */
                     if (fn) w64_call(cb_cpu, fn, 1, eng_cbs[ei]);
                 }
+                t_xa_in_cb--;
                 pthread_mutex_unlock(&g_cbmu);
             }
             stat_cbs += (unsigned long)ndone;
@@ -487,11 +498,12 @@ static void xv_SetOutputMatrix_(CPU *c)
 static void xv_DestroyVoice_(CPU *c)
 {
     xavoice_t *v = AP(0);
-    pthread_mutex_lock(&g_cbmu);
+    int locked = !t_xa_in_cb;
+    if (locked) pthread_mutex_lock(&g_cbmu);
     pthread_mutex_lock(&g_xamu);
     if (v) { v->playing = 0; v->callback = 0; v->qn = 0; v->used = 0; }
     pthread_mutex_unlock(&g_xamu);
-    pthread_mutex_unlock(&g_cbmu);
+    if (locked) pthread_mutex_unlock(&g_cbmu);
     RETV();
 }
 
@@ -530,9 +542,37 @@ static void xsv_SubmitSourceBuffer_(CPU *c)
 static void xsv_FlushSourceBuffers_(CPU *c)
 {
     xavoice_t *v = AP(0);
+    uint64_t cb = 0;
+    struct { uint64_t ctx; uint32_t flags; } flushed[XA_MAX_BUFS];
+    int nflushed = 0;
+    int locked = !t_xa_in_cb;
+    if (locked) pthread_mutex_lock(&g_cbmu);
     pthread_mutex_lock(&g_xamu);
-    if (v) { v->qn = 0; v->qh = 0; v->cur_pos = 0; v->loops_left = 0; }
+    if (v) {
+        cb = v->callback;
+        if (cb) {
+            for (int k = 0; k < v->qn && k < XA_MAX_BUFS; k++) {
+                const xabuf_t *b = &v->q[(v->qh + k) % XA_MAX_BUFS];
+                flushed[nflushed].ctx = b->context;
+                flushed[nflushed].flags = b->flags;
+                nflushed++;
+            }
+        }
+        v->qn = 0; v->qh = 0; v->cur_pos = 0; v->loops_left = 0;
+    }
     pthread_mutex_unlock(&g_xamu);
+    if (cb && nflushed > 0) {
+        t_xa_in_cb++;
+        uint64_t vt = rd64(cb);
+        uint64_t on_end = vt ? rd64(vt + 4 * 8) : 0; /* OnBufferEnd */
+        uint64_t on_eos = vt ? rd64(vt + 2 * 8) : 0; /* OnStreamEnd */
+        for (int i = 0; i < nflushed; i++) {
+            if (on_end) w64_call(c, on_end, 2, cb, flushed[i].ctx);
+            if ((flushed[i].flags & 0x0040u) && on_eos) w64_call(c, on_eos, 1, cb);
+        }
+        t_xa_in_cb--;
+    }
+    if (locked) pthread_mutex_unlock(&g_cbmu);
     RET(0);
 }
 static void xsv_ExitLoop_(CPU *c)

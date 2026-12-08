@@ -322,6 +322,7 @@ static void CreateFileA_(CPU *c)
     RET(open_file(p, AU(1), AU(4), AU(5)));
 }
 
+extern void w64_event_signal(uint64_t h);
 static void ReadFile_(CPU *c)
 {
     fobj_t *o = fobj(A(0));
@@ -331,7 +332,11 @@ static void ReadFile_(CPU *c)
     if (ov) {
         off_t off = (off_t)(rd32(ov + 16) | ((uint64_t)rd32(ov + 20) << 32));
         n = pread(o->fd, AP(1), AU(2), off);
-        if (n >= 0) { wr64(ov, 0); wr64(ov + 8, (uint64_t)n); }
+        if (n >= 0) {
+            wr64(ov, 0); wr64(ov + 8, (uint64_t)n);
+            uint64_t hev = rd64(ov + 24) & ~1ull;
+            if (hev) w64_event_signal(hev);
+        }
     } else {
         n = read(o->fd, AP(1), AU(2));
     }
@@ -374,6 +379,11 @@ static void WriteFile_(CPU *c)
     } else if (ov) {
         off_t off = (off_t)(rd32(ov + 16) | ((uint64_t)rd32(ov + 20) << 32));
         n = pwrite(o->fd, AP(1), AU(2), off);
+        if (n >= 0) {
+            wr64(ov, 0); wr64(ov + 8, (uint64_t)n);
+            uint64_t hev = rd64(ov + 24) & ~1ull;
+            if (hev) w64_event_signal(hev);
+        }
     } else {
         n = write(o->fd, AP(1), AU(2));
     }

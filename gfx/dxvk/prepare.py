@@ -53,9 +53,18 @@ replace("src/util/util_vector.h", "    __m128 value = _mm_load_ps(a.data);",
 replace("src/util/util_vector.h", "    _mm_store_ps(result.data, value);", "    _mm_store_ps(result.data, value);\n#endif")
 
 # ---- logging: everything through one host hook (logcat / runtime log) ----
+# Deduplicate high-frequency identical warn/err lines (e.g. 60 Hz CopyImage format mismatches)
+# before writing to stderr.log or runtime.log so logs stay compact and I/O overhead stays zero.
 replace("src/util/log/log.cpp", '#include "log.h"\n',
-        '#include "log.h"\nextern "C" __attribute__((weak)) void hp_dxvk_log(int level, const char* line);\n')
+        '#include "log.h"\n#include <unordered_map>\nextern "C" __attribute__((weak)) void hp_dxvk_log(int level, const char* line);\n')
 replace("src/util/log/log.cpp", "        std::cerr << prefix << line << std::endl;\n",
+        "        if (level >= LogLevel::Warn) {\n"
+        "          static std::unordered_map<std::string, uint32_t> s_seen;\n"
+        "          auto it = s_seen.find(line);\n"
+        "          uint32_t cnt = (it != s_seen.end()) ? ++it->second : (s_seen.size() < 256 ? (s_seen[line] = 1) : 1);\n"
+        "          if (cnt > 6) continue;\n"
+        "          if (cnt == 6) line += \" (further identical messages suppressed)\";\n"
+        "        }\n"
         "        std::cerr << prefix << line << std::endl;\n        if (hp_dxvk_log) hp_dxvk_log(int(level), line.c_str());\n")
 
 # ---- Android presents landscape images as SUBOPTIMAL every frame ----------

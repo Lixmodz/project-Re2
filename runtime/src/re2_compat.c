@@ -7,6 +7,7 @@
  */
 #define _GNU_SOURCE
 #include "w64.h"
+#include <arpa/inet.h>
 #include <ctype.h>
 #include <math.h>
 #include <pthread.h>
@@ -464,17 +465,31 @@ typedef struct {
 typedef struct {
     uint64_t vtbl;
     int32_t refs;
-    int kind; /* 0=attr/mediatype, 1=bytestream, 2=sourcereader, 3=dxgimgr */
+    int kind; /* 0=attr/mediatype, 1=bytestream, 2=sourcereader, 3=dxgimgr, 4=sample, 5=mediabuffer */
     int nkv;
     mf_attr_kv_t kv[32];
     uint8_t wfx[24]; /* WAVEFORMATEX for IMFAudioMediaType::GetAudioFormat */
+    uint32_t frame_idx;
+    int is_audio;
+    int audio_disabled;
+    int first_logged;
+    int eos_logged;
 } mf_obj_t;
 
 static uint64_t g_mf_vt_attr[40];
 static uint64_t g_mf_vt_bs[20];
 static uint64_t g_mf_vt_sr[16];
 static uint64_t g_mf_vt_dxgi[12];
+static uint64_t g_mf_vt_sample[48];
+static uint64_t g_mf_vt_buf[12];
 static pthread_once_t g_mf_once = PTHREAD_ONCE_INIT;
+/* Shared 640x360 black NV12 video frame (Y=0x10, UV=0x80) and 1/30s 48kHz stereo PCM silence */
+#define MF_NV12_W 640u
+#define MF_NV12_H 360u
+#define MF_NV12_BYTES (MF_NV12_W * MF_NV12_H * 3u / 2u)
+#define MF_PCM_BYTES (1600u * 4u)
+static uint8_t *g_mf_nv12_frame;
+static uint8_t g_mf_pcm_silence[MF_PCM_BYTES];
 
 static mf_attr_kv_t *mf_find_kv(mf_obj_t *o, const mf_guid_t *k, int create)
 {
@@ -561,7 +576,12 @@ static void mf_Release_(CPU *c)
     mf_obj_t *o = (mf_obj_t *)AP(0);
     if (!o) RET(0);
     int32_t r = __atomic_sub_fetch(&o->refs, 1, __ATOMIC_ACQ_REL);
-    if (r <= 0) { free(o); RET(0); }
+    if (r <= 0) {
+        if (o->kind == 2)
+            w64_log("[mf] IMFSourceReader::Release %p destroyed (delivered %u samples)", (void *)o, o->frame_idx);
+        free(o);
+        RET(0);
+    }
     RET((uint32_t)r);
 }
 static void mf_ok_(CPU *c) { RET(0); }
@@ -625,7 +645,14 @@ static void mf_mt_GetAudioFormat_(CPU *c)
     RET(o ? (uint64_t)(uintptr_t)o->wfx : 0);
 }
 static void mf_sr_GetStreamSelection_(CPU *c) { if (A(2)) wr32(A(2), 1); RET(0); }
-static void mf_sr_SetStreamSelection_(CPU *c) { RET(0); }
+static void mf_sr_SetStreamSelection_(CPU *c)
+{
+    mf_obj_t *sr = (mf_obj_t *)AP(0);
+    uint32_t stream = AU(1);
+    if (sr && (stream == 1u || stream == 0xFFFFFFFDu))
+        sr->audio_disabled = (AI(2) == 0);
+    RET(0);
+}
 static void mf_sr_GetNativeMediaType_(CPU *c)
 {
     uint32_t stream = AU(1), idx = AU(2);
@@ -653,14 +680,122 @@ static void mf_sr_GetCurrentMediaType_(CPU *c)
     wr64(A(2), (uint64_t)(uintptr_t)mf_new_video_type());
     RET(0);
 }
+static void mf_buf_Lock_(CPU *c)
+{
+    /* Lock(this, BYTE **ppbBuffer, DWORD *pcbMaxLength, DWORD *pcbCurrentLength) */
+    mf_obj_t *o = (mf_obj_t *)AP(0);
+    int is_aud = o && o->is_audio;
+    uint8_t *ptr = is_aud ? g_mf_pcm_silence : g_mf_nv12_frame;
+    uint32_t len = is_aud ? MF_PCM_BYTES : MF_NV12_BYTES;
+    if (A(1)) wr64(A(1), (uint64_t)(uintptr_t)ptr);
+    if (A(2)) wr32(A(2), len);
+    if (A(3)) wr32(A(3), len);
+    RET(0);
+}
+static void mf_buf_GetLen_(CPU *c)
+{
+    mf_obj_t *o = (mf_obj_t *)AP(0);
+    uint32_t len = (o && o->is_audio) ? MF_PCM_BYTES : MF_NV12_BYTES;
+    if (A(1)) wr32(A(1), len);
+    RET(0);
+}
+static void mf_sample_ConvertToContiguousBuffer_(CPU *c)
+{
+    mf_obj_t *s = (mf_obj_t *)AP(0);
+    if (!A(1)) RET(0x80004003u);
+    mf_obj_t *b = mf_new_obj(5, g_mf_vt_buf);
+    b->is_audio = s ? s->is_audio : 0;
+    wr64(A(1), (uint64_t)(uintptr_t)b);
+    RET(0);
+}
+static void mf_sample_GetBufferByIndex_(CPU *c)
+{
+    mf_obj_t *s = (mf_obj_t *)AP(0);
+    if (!A(2)) RET(0x80004003u);
+    mf_obj_t *b = mf_new_obj(5, g_mf_vt_buf);
+    b->is_audio = s ? s->is_audio : 0;
+    wr64(A(2), (uint64_t)(uintptr_t)b);
+    RET(0);
+}
+static void mf_sample_GetBufferCount_(CPU *c) { if (A(1)) wr32(A(1), 1); RET(0); }
+static void mf_sample_GetTotalLength_(CPU *c)
+{
+    mf_obj_t *s = (mf_obj_t *)AP(0);
+    if (A(1)) wr32(A(1), (s && s->is_audio) ? MF_PCM_BYTES : MF_NV12_BYTES);
+    RET(0);
+}
+static void mf_sr_SetCurrentPosition_(CPU *c)
+{
+    mf_obj_t *sr = (mf_obj_t *)AP(0);
+    if (sr) sr->frame_idx = 0;
+    RET(0);
+}
 static void mf_sr_ReadSample_(CPU *c)
 {
-    /* ReadSample(this, dwStreamIndex, dwControlFlags, pdwActualStreamIndex, pdwStreamFlags, pllTimestamp, ppSample) */
+    /* ReadSample(this, dwStreamIndex, dwControlFlags, pdwActualStreamIndex, pdwStreamFlags, pllTimestamp, ppSample)
+     * RE Engine's MoviePlayer State 4 (pre-buffering, 0x1421e7148) requires >= 15 non-NULL
+     * decoded video IMFSamples ([rdi+0x68] >= 15) before transitioning to State 5/7 (playback),
+     * where State 7 exits cleanly once playback_time > MF_PD_DURATION (0.05 s). Returning NULL
+     * EOS on call 0 leaves [rdi+0x68] == 0 forever and hangs post-prologue "Now Loading". */
+    mf_obj_t *sr = (mf_obj_t *)AP(0);
     uint32_t stream = AU(1);
     uint64_t pActual = A(3), pFlags = A(4), pTs = A(5), pSample = A(6);
-    if (pActual) wr32(pActual, (stream == 1 || stream == 0xFFFFFFFDu) ? 1u : 0u);
+    uint32_t idx = sr ? sr->frame_idx : 99u;
+    int req_audio = (stream == 1u || stream == 0xFFFFFFFDu);
+    int req_any = (stream == 0xFFFFFFFEu);
+
+    if (req_audio && idx < 4u) {
+        if (sr && !sr->first_logged) {
+            sr->first_logged = 1;
+            w64_log("[mf] shim reader %p delivering first sample (audio, stream=%#x)", (void *)sr, stream);
+        }
+        if (sr) sr->frame_idx++;
+        mf_obj_t *samp = mf_new_obj(4, g_mf_vt_sample);
+        samp->is_audio = 1;
+        if (pActual) wr32(pActual, 1u);
+        if (pFlags) wr32(pFlags, 0u);
+        if (pTs) wr64(pTs, (uint64_t)idx * 333333ull);
+        if (pSample) wr64(pSample, (uint64_t)(uintptr_t)samp);
+        RET(0);
+    }
+    if (!req_audio && idx == 0u && req_any && (!sr || !sr->audio_disabled)) {
+        /* Prime audio stream timestamp ([rbx+0x4538] = 0) on the first ANY_STREAM read. */
+        if (sr && !sr->first_logged) {
+            sr->first_logged = 1;
+            w64_log("[mf] shim reader %p delivering first sample (audio prime, stream=%#x)", (void *)sr, stream);
+        }
+        if (sr) sr->frame_idx++;
+        mf_obj_t *samp = mf_new_obj(4, g_mf_vt_sample);
+        samp->is_audio = 1;
+        if (pActual) wr32(pActual, 1u);
+        if (pFlags) wr32(pFlags, 0u);
+        if (pTs) wr64(pTs, 0ull);
+        if (pSample) wr64(pSample, (uint64_t)(uintptr_t)samp);
+        RET(0);
+    }
+    if (!req_audio && idx <= 16u) {
+        /* Deliver 16 valid black NV12 video frames (satisfies [rdi+0x68] >= 15 prebuffer gate). */
+        if (sr && !sr->first_logged) {
+            sr->first_logged = 1;
+            w64_log("[mf] shim reader %p delivering first sample (video, stream=%#x)", (void *)sr, stream);
+        }
+        uint32_t vframe = (req_any && idx > 0u) ? (idx - 1u) : idx;
+        if (sr) sr->frame_idx++;
+        mf_obj_t *samp = mf_new_obj(4, g_mf_vt_sample);
+        samp->is_audio = 0;
+        if (pActual) wr32(pActual, 0u);
+        if (pFlags) wr32(pFlags, 0u);
+        if (pTs) wr64(pTs, (uint64_t)vframe * 333333ull);
+        if (pSample) wr64(pSample, (uint64_t)(uintptr_t)samp);
+        RET(0);
+    }
+    if (sr && !sr->eos_logged) {
+        sr->eos_logged = 1;
+        w64_log("[mf] shim reader %p reached EOS after %u samples", (void *)sr, idx);
+    }
+    if (pActual) wr32(pActual, req_audio ? 1u : 0u);
     if (pFlags) wr32(pFlags, 0x00000002u); /* MF_SOURCE_READERF_ENDOFSTREAM */
-    if (pTs) wr64(pTs, 0);
+    if (pTs) wr64(pTs, (uint64_t)idx * 333333ull);
     if (pSample) wr64(pSample, 0);
     RET(0);
 }
@@ -671,7 +806,7 @@ static void mf_sr_GetPresAttr_(CPU *c)
     if (pv) {
         memset(AP(3), 0, 24);
         wr16(pv, 21 /* VT_UI8 */);
-        wr64(pv + 8, 1000000ull); /* 0.1 s duration */
+        wr64(pv + 8, 500000ull); /* 0.05 s duration (50,000 us -> finishes cleanly in ~3 frames) */
     }
     RET(0);
 }
@@ -679,6 +814,13 @@ static void mf_dxgi_OpenHandle_(CPU *c) { if (A(1)) wr64(A(1), 1); RET(0); }
 
 static void mf_init_vtables(void)
 {
+    if (!g_mf_nv12_frame) {
+        g_mf_nv12_frame = (uint8_t *)malloc(MF_NV12_BYTES);
+        if (g_mf_nv12_frame) {
+            memset(g_mf_nv12_frame, 0x10, MF_NV12_W * MF_NV12_H); /* NV12 Y plane: black */
+            memset(g_mf_nv12_frame + MF_NV12_W * MF_NV12_H, 0x80, MF_NV12_W * MF_NV12_H / 2u); /* NV12 UV plane: neutral */
+        }
+    }
     for (int i = 0; i < 40; i++) g_mf_vt_attr[i] = w64_hostfn("IMFAttributes::stub", mf_ok_);
     g_mf_vt_attr[0] = w64_hostfn("IMFAttributes::QueryInterface", mf_QI_);
     g_mf_vt_attr[1] = w64_hostfn("IMFAttributes::AddRef", mf_AddRef_);
@@ -708,11 +850,26 @@ static void mf_init_vtables(void)
     g_mf_vt_sr[5] = w64_hostfn("IMFSourceReader::GetNativeMediaType", mf_sr_GetNativeMediaType_);
     g_mf_vt_sr[6] = w64_hostfn("IMFSourceReader::GetCurrentMediaType", mf_sr_GetCurrentMediaType_);
     g_mf_vt_sr[7] = w64_hostfn("IMFSourceReader::SetCurrentMediaType", mf_ok_);
-    g_mf_vt_sr[8] = w64_hostfn("IMFSourceReader::SetCurrentPosition", mf_ok_);
+    g_mf_vt_sr[8] = w64_hostfn("IMFSourceReader::SetCurrentPosition", mf_sr_SetCurrentPosition_);
     g_mf_vt_sr[9] = w64_hostfn("IMFSourceReader::ReadSample", mf_sr_ReadSample_);
     g_mf_vt_sr[10] = w64_hostfn("IMFSourceReader::Flush", mf_ok_);
     g_mf_vt_sr[11] = w64_hostfn("IMFSourceReader::GetServiceForStream", ret_enotimpl_);
     g_mf_vt_sr[12] = w64_hostfn("IMFSourceReader::GetPresentationAttribute", mf_sr_GetPresAttr_);
+
+    for (int i = 0; i < 48; i++) g_mf_vt_sample[i] = (i < 33) ? g_mf_vt_attr[i] : w64_hostfn("IMFSample::stub", mf_ok_);
+    g_mf_vt_sample[38] = w64_hostfn("IMFSample::GetBufferCount", mf_sample_GetBufferCount_);
+    g_mf_vt_sample[39] = w64_hostfn("IMFSample::GetBufferByIndex", mf_sample_GetBufferByIndex_);
+    g_mf_vt_sample[41] = w64_hostfn("IMFSample::ConvertToContiguousBuffer", mf_sample_ConvertToContiguousBuffer_);
+    g_mf_vt_sample[46] = w64_hostfn("IMFSample::GetTotalLength", mf_sample_GetTotalLength_);
+
+    for (int i = 0; i < 12; i++) g_mf_vt_buf[i] = w64_hostfn("IMFMediaBuffer::stub", mf_ok_);
+    g_mf_vt_buf[0] = w64_hostfn("IMFMediaBuffer::QueryInterface", mf_QI_);
+    g_mf_vt_buf[1] = w64_hostfn("IMFMediaBuffer::AddRef", mf_AddRef_);
+    g_mf_vt_buf[2] = w64_hostfn("IMFMediaBuffer::Release", mf_Release_);
+    g_mf_vt_buf[3] = w64_hostfn("IMFMediaBuffer::Lock", mf_buf_Lock_);
+    g_mf_vt_buf[4] = w64_hostfn("IMFMediaBuffer::Unlock", mf_ok_);
+    g_mf_vt_buf[5] = w64_hostfn("IMFMediaBuffer::GetCurrentLength", mf_buf_GetLen_);
+    g_mf_vt_buf[7] = w64_hostfn("IMFMediaBuffer::GetMaxLength", mf_buf_GetLen_);
 
     for (int i = 0; i < 12; i++) g_mf_vt_dxgi[i] = w64_hostfn("IMFDXGIDeviceManager::stub", mf_ok_);
     g_mf_vt_dxgi[0] = w64_hostfn("IMFDXGIDeviceManager::QueryInterface", mf_QI_);
@@ -749,8 +906,9 @@ static void mf_CreateSourceReader_(CPU *c)
 {
     pthread_once(&g_mf_once, mf_init_vtables);
     if (!A(2)) RET(0x80004003u);
-    wr64(A(2), (uint64_t)(uintptr_t)mf_new_obj(2, g_mf_vt_sr));
-    w64_log("[mf] MFCreateSourceReaderFromByteStream -> shim reader (EOS)");
+    mf_obj_t *sr = mf_new_obj(2, g_mf_vt_sr);
+    wr64(A(2), (uint64_t)(uintptr_t)sr);
+    w64_log("[mf] MFCreateSourceReaderFromByteStream -> shim reader %p (16 NV12 frames + EOS)", (void *)sr);
     RET(0);
 }
 static void mf_CreateDXGIDeviceManager_(CPU *c)
@@ -761,6 +919,19 @@ static void mf_CreateDXGIDeviceManager_(CPU *c)
     RET(0);
 }
 static void dinput8_Create_(CPU *c) { if (A(3)) wr64(A(3), 0); RET(0x80004001u); }
+static void ws2_InetPtonW_(CPU *c)
+{
+    int af_win = AI(0);
+    const uint16_t *ws = AW(1);
+    void *dst = AP(2);
+    if (!ws || !dst) RET(-1);
+    char *s = w16_to_utf8(ws, -1);
+    if (!s) RET(-1);
+    int af = (af_win == 2) ? AF_INET : (af_win == 23) ? AF_INET6 : -1;
+    int r = (af >= 0) ? inet_pton(af, s, dst) : -1;
+    free(s);
+    RET((uint32_t)r);
+}
 
 #define R(dll, fn, impl) { dll, fn, impl }
 /* ---- SETUPAPI + GDI32 D3DKMT (RE Engine VRAM budget detection on DX11) ----
@@ -989,7 +1160,8 @@ static const w64_export_t re2_compat_exports[] = {
     R("dbghelp.dll", "SymInitializeW", ret_zero_),
     R("dbghelp.dll", "SymCleanup", ret_one_),
 
-    /* DINPUT8 / IMM32 / MFPlat / MFReadWrite / WINHTTP / CRYPT32 / PROPSYS */
+    /* DINPUT8 / IMM32 / MFPlat / MFReadWrite / WINHTTP / CRYPT32 / PROPSYS / WS2_32 */
+    R("WS2_32.dll", "InetPtonW", ws2_InetPtonW_),
     R("DINPUT8.dll", "DirectInput8Create", dinput8_Create_),
     R("IMM32.dll", "ImmAssociateContext", ret_zero_),
     R("IMM32.dll", "ImmGetContext", ret_zero_),

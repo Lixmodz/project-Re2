@@ -68,6 +68,46 @@ const char *w64_hostfn_name(uint64_t va);
 #define W64_SENT_SLOTS 0x10000u                 /* imports + dynamic host functions */
 #define W64_IS_SENTINEL(va) ((uint64_t)(va) - HLE_BASE < (uint64_t)W64_SENT_SLOTS * HLE_STRIDE)
 
+/* Zero-copy SeCpu HLE fast-path kinds (populated at slot registration in core.c) */
+enum {
+    W64_HLE_FAST_NONE = 0,
+    W64_HLE_FAST_MEMSET,
+    W64_HLE_FAST_MEMCPY,
+    W64_HLE_FAST_MEMMOVE,
+    W64_HLE_FAST_MEMCMP,
+    W64_HLE_FAST_SQRTF,
+    W64_HLE_FAST_POWF,
+    W64_HLE_FAST_FLOORF,
+    W64_HLE_FAST_CEILF,
+    W64_HLE_FAST_EXPF,
+    W64_HLE_FAST_LOGF,
+    W64_HLE_FAST_SINF,
+    W64_HLE_FAST_COSF,
+    W64_HLE_FAST_ATAN2F,
+    W64_HLE_FAST_FMODF,
+    W64_HLE_FAST_ENTER_CS,
+    W64_HLE_FAST_LEAVE_CS,
+    W64_HLE_FAST_ACQ_SRW_S,
+    W64_HLE_FAST_REL_SRW_S,
+    W64_HLE_FAST_ACQ_SRW_X,
+    W64_HLE_FAST_REL_SRW_X,
+    W64_HLE_FAST_WAKE_CV,
+    W64_HLE_FAST_WAKE_ALL_CV,
+    W64_HLE_FAST_GET_TID,
+    W64_HLE_FAST_QPC,
+    W64_HLE_FAST_LDIV,
+    W64_HLE_FAST_RAND,
+    W64_HLE_FAST_ASINF,
+    W64_HLE_FAST_ACOSF,
+    W64_HLE_FAST_TANF,
+    W64_HLE_FAST_ATANF,
+    W64_HLE_FAST_FABSF,
+    W64_HLE_FAST_SQRT,
+    W64_HLE_FAST_SIN,
+    W64_HLE_FAST_COS,
+};
+extern uint8_t g_w64_hle_fast[W64_SENT_SLOTS];
+
 /* ---- host -> guest calls ---- */
 uint64_t w64_call(CPU *c, uint64_t fn, int n, ...);           /* integer/pointer args */
 uint64_t w64_callv(CPU *c, uint64_t fn, int n, const uint64_t *args, unsigned float_mask);

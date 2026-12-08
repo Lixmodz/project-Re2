@@ -8,6 +8,7 @@
 #define _GNU_SOURCE
 #include "w64.h"
 #include "eh64.h"
+#include <math.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
@@ -82,7 +83,18 @@ extern int32_t w64_jit_call_raw(SeCpu *c, uint64_t target);
 extern void w64_jit_stats(uint64_t *compiled_out, uint64_t *cached_out);
 
 extern void dispatch(CPU *c, uint64_t target);
-extern int w64_native_call_fast_r(uint64_t *r, uint64_t fn);
+extern volatile int g_w64_prof_enabled;
+extern int w64_native_call_fast_r(uint64_t *r, uint8_t (*xmm)[16], uint64_t fn);
+extern uint64_t w64_qpc(void);
+extern uint32_t w64_ucrt_rand_fast(void);
+extern void w64_cs_enter_fast(uint64_t cs);
+extern void w64_cs_leave_fast(uint64_t cs);
+extern void w64_srw_lock_s_fast(uint64_t p);
+extern void w64_srw_unlock_s_fast(uint64_t p);
+extern void w64_srw_lock_x_fast(uint64_t p);
+extern void w64_srw_unlock_x_fast(uint64_t p);
+extern void w64_wake_cv_fast(uint64_t p);
+extern void w64_wake_all_cv_fast(uint64_t p);
 
 /* ---- register sync between w64 CPU and Cranelift SeCpu ---- */
 static inline void sync_w64_to_se(SeCpu *sc, const CPU *c)
@@ -160,18 +172,191 @@ static int32_t se_xgetbv_cb(void *ctx, uint32_t xcr, uint64_t *out)
     return 1;
 }
 
+/* Zero-copy HLE fast path directly on SeCpu (skips ~800-byte SeCpu<->CPU sync for hot
+ * CRT, libm, and lock-free sync calls that together represent ~40% of active CPU time). */
+static inline int se_hle_fast(SeCpu *sc, uint64_t target)
+{
+    uint64_t k = target - HLE_BASE;
+    if (__builtin_expect(k >= (uint64_t)W64_SENT_SLOTS * HLE_STRIDE, 0)) return 0;
+    uint32_t slot = (uint32_t)(k / HLE_STRIDE);
+    uint8_t fk = g_w64_hle_fast[slot];
+    if (__builtin_expect(!fk, 0)) return 0;
+    switch (fk) {
+    case W64_HLE_FAST_MEMSET:
+        if (sc->r[1] && sc->r[8])
+            memset((void *)(uintptr_t)sc->r[1], (int)(sc->r[2] & 0xFFu), (size_t)sc->r[8]);
+        sc->r[0] = sc->r[1];
+        break;
+    case W64_HLE_FAST_MEMCPY:
+        if (sc->r[1] && sc->r[2] && sc->r[8])
+            memcpy((void *)(uintptr_t)sc->r[1], (const void *)(uintptr_t)sc->r[2], (size_t)sc->r[8]);
+        sc->r[0] = sc->r[1];
+        break;
+    case W64_HLE_FAST_MEMMOVE:
+        if (sc->r[1] && sc->r[2] && sc->r[8])
+            memmove((void *)(uintptr_t)sc->r[1], (const void *)(uintptr_t)sc->r[2], (size_t)sc->r[8]);
+        sc->r[0] = sc->r[1];
+        break;
+    case W64_HLE_FAST_MEMCMP:
+        sc->r[0] = (uint32_t)(sc->r[8] ? memcmp((const void *)(uintptr_t)sc->r[1], (const void *)(uintptr_t)sc->r[2], (size_t)sc->r[8]) : 0);
+        break;
+    case W64_HLE_FAST_SQRTF: {
+        float x; memcpy(&x, sc->xmm[0], 4);
+        float r = sqrtf(x);
+        memset(sc->xmm[0], 0, 16); memcpy(sc->xmm[0], &r, 4);
+        break;
+    }
+    case W64_HLE_FAST_POWF: {
+        float x, y; memcpy(&x, sc->xmm[0], 4); memcpy(&y, sc->xmm[1], 4);
+        float r = powf(x, y);
+        memset(sc->xmm[0], 0, 16); memcpy(sc->xmm[0], &r, 4);
+        break;
+    }
+    case W64_HLE_FAST_FLOORF: {
+        float x; memcpy(&x, sc->xmm[0], 4);
+        float r = floorf(x);
+        memset(sc->xmm[0], 0, 16); memcpy(sc->xmm[0], &r, 4);
+        break;
+    }
+    case W64_HLE_FAST_CEILF: {
+        float x; memcpy(&x, sc->xmm[0], 4);
+        float r = ceilf(x);
+        memset(sc->xmm[0], 0, 16); memcpy(sc->xmm[0], &r, 4);
+        break;
+    }
+    case W64_HLE_FAST_EXPF: {
+        float x; memcpy(&x, sc->xmm[0], 4);
+        float r = expf(x);
+        memset(sc->xmm[0], 0, 16); memcpy(sc->xmm[0], &r, 4);
+        break;
+    }
+    case W64_HLE_FAST_LOGF: {
+        float x; memcpy(&x, sc->xmm[0], 4);
+        float r = logf(x);
+        memset(sc->xmm[0], 0, 16); memcpy(sc->xmm[0], &r, 4);
+        break;
+    }
+    case W64_HLE_FAST_SINF: {
+        float x; memcpy(&x, sc->xmm[0], 4);
+        float r = sinf(x);
+        memset(sc->xmm[0], 0, 16); memcpy(sc->xmm[0], &r, 4);
+        break;
+    }
+    case W64_HLE_FAST_COSF: {
+        float x; memcpy(&x, sc->xmm[0], 4);
+        float r = cosf(x);
+        memset(sc->xmm[0], 0, 16); memcpy(sc->xmm[0], &r, 4);
+        break;
+    }
+    case W64_HLE_FAST_ATAN2F: {
+        float y, x; memcpy(&y, sc->xmm[0], 4); memcpy(&x, sc->xmm[1], 4);
+        float r = atan2f(y, x);
+        memset(sc->xmm[0], 0, 16); memcpy(sc->xmm[0], &r, 4);
+        break;
+    }
+    case W64_HLE_FAST_FMODF: {
+        float x, y; memcpy(&x, sc->xmm[0], 4); memcpy(&y, sc->xmm[1], 4);
+        float r = fmodf(x, y);
+        memset(sc->xmm[0], 0, 16); memcpy(sc->xmm[0], &r, 4);
+        break;
+    }
+    case W64_HLE_FAST_ENTER_CS:    w64_cs_enter_fast(sc->r[1]); break;
+    case W64_HLE_FAST_LEAVE_CS:    w64_cs_leave_fast(sc->r[1]); break;
+    case W64_HLE_FAST_ACQ_SRW_S:   w64_srw_lock_s_fast(sc->r[1]); break;
+    case W64_HLE_FAST_REL_SRW_S:   w64_srw_unlock_s_fast(sc->r[1]); break;
+    case W64_HLE_FAST_ACQ_SRW_X:   w64_srw_lock_x_fast(sc->r[1]); break;
+    case W64_HLE_FAST_REL_SRW_X:   w64_srw_unlock_x_fast(sc->r[1]); break;
+    case W64_HLE_FAST_WAKE_CV:     w64_wake_cv_fast(sc->r[1]); break;
+    case W64_HLE_FAST_WAKE_ALL_CV: w64_wake_all_cv_fast(sc->r[1]); break;
+    case W64_HLE_FAST_GET_TID:     sc->r[0] = (uint32_t)w64_thread_id(); break;
+    case W64_HLE_FAST_QPC:
+        if (sc->r[1]) wr64(sc->r[1], w64_qpc());
+        sc->r[0] = 1;
+        break;
+    case W64_HLE_FAST_LDIV: {
+        int32_t num = (int32_t)sc->r[1], den = (int32_t)sc->r[2];
+        int32_t q = 0, r = 0;
+        if (den == -1 && num == (-2147483647 - 1)) { q = num; r = 0; }
+        else if (den) { q = num / den; r = num % den; }
+        sc->r[0] = (uint64_t)(uint32_t)q | ((uint64_t)(uint32_t)r << 32);
+        break;
+    }
+    case W64_HLE_FAST_RAND:        sc->r[0] = w64_ucrt_rand_fast(); break;
+    case W64_HLE_FAST_ASINF: {
+        float x; memcpy(&x, sc->xmm[0], 4);
+        float r = asinf(x);
+        memset(sc->xmm[0], 0, 16); memcpy(sc->xmm[0], &r, 4);
+        break;
+    }
+    case W64_HLE_FAST_ACOSF: {
+        float x; memcpy(&x, sc->xmm[0], 4);
+        float r = acosf(x);
+        memset(sc->xmm[0], 0, 16); memcpy(sc->xmm[0], &r, 4);
+        break;
+    }
+    case W64_HLE_FAST_TANF: {
+        float x; memcpy(&x, sc->xmm[0], 4);
+        float r = tanf(x);
+        memset(sc->xmm[0], 0, 16); memcpy(sc->xmm[0], &r, 4);
+        break;
+    }
+    case W64_HLE_FAST_ATANF: {
+        float x; memcpy(&x, sc->xmm[0], 4);
+        float r = atanf(x);
+        memset(sc->xmm[0], 0, 16); memcpy(sc->xmm[0], &r, 4);
+        break;
+    }
+    case W64_HLE_FAST_FABSF: {
+        float x; memcpy(&x, sc->xmm[0], 4);
+        float r = fabsf(x);
+        memset(sc->xmm[0], 0, 16); memcpy(sc->xmm[0], &r, 4);
+        break;
+    }
+    case W64_HLE_FAST_SQRT: {
+        double x; memcpy(&x, sc->xmm[0], 8);
+        double r = sqrt(x);
+        memset(sc->xmm[0], 0, 16); memcpy(sc->xmm[0], &r, 8);
+        break;
+    }
+    case W64_HLE_FAST_SIN: {
+        double x; memcpy(&x, sc->xmm[0], 8);
+        double r = sin(x);
+        memset(sc->xmm[0], 0, 16); memcpy(sc->xmm[0], &r, 8);
+        break;
+    }
+    case W64_HLE_FAST_COS: {
+        double x; memcpy(&x, sc->xmm[0], 8);
+        double r = cos(x);
+        memset(sc->xmm[0], 0, 16); memcpy(sc->xmm[0], &r, 8);
+        break;
+    }
+    default: return 0;
+    }
+    sc->r[4] += 8;
+    return 1;
+}
+
 /* Called by Cranelift JIT when a guest CALL/JMP lands outside PE images
  * (HLE sentinels 0xE5E3xxxx, DXVK native COM vtables, or return sentinel 0). */
 static int32_t se_dispatch_bridge(SeCpu *sc, uint64_t target)
 {
     uint64_t ret_addr = rd64(sc->r[4]);
-    if (__builtin_expect(w64_native_call_fast_r(sc->r, target), 1)) {
+    if (__builtin_expect(g_w64_prof_enabled, 0)) {
+        CPU *pc = (CPU *)sc->execution_context;
+        if (pc) pc->rip = ret_addr;
+    }
+    if (__builtin_expect(w64_native_call_fast_r(sc->r, sc->xmm, target), 1)) {
+        sc->rip = ret_addr;
+        return SE_OK;
+    }
+    if (__builtin_expect(se_hle_fast(sc, target), 1)) {
         sc->rip = ret_addr;
         return SE_OK;
     }
     CPU *c = (CPU *)sc->execution_context;
     if (!c) c = w64_cpu();
     sync_se_to_w64(c, sc);
+    c->rip = ret_addr;
     dispatch(c, target);
     sync_w64_to_se(sc, c);
     sc->rip = ret_addr;

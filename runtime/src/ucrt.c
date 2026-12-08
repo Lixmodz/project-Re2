@@ -287,7 +287,8 @@ static void ucrt_wcstoui64_(CPU *c)
 /* ---- UCRT utility (qsort with Win64 guest comparator!) ---- */
 static uint32_t g_rand_seed = 1;
 static void ucrt_srand_(CPU *c) { g_rand_seed = AU(0); RETV(); }
-static void ucrt_rand_(CPU *c) { g_rand_seed = g_rand_seed * 214013u + 2531011u; RET((g_rand_seed >> 16) & 0x7FFFu); }
+uint32_t w64_ucrt_rand_fast(void) { g_rand_seed = g_rand_seed * 214013u + 2531011u; return (g_rand_seed >> 16) & 0x7FFFu; }
+static void ucrt_rand_(CPU *c) { RET(w64_ucrt_rand_fast()); }
 static __thread struct { CPU *c; uint64_t cmp; } t_qsort;
 static int qsort_cb(const void *a, const void *b)
 {

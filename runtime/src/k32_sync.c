@@ -544,13 +544,25 @@ static inline void cs_leave(cs_lock_t *m)
 static void InitializeCriticalSection_(CPU *c) { memset(AP(0), 0, 40); cs_lock_of(A(0)); RETV(); }
 static void InitializeCriticalSectionAndSpinCount_(CPU *c) { memset(AP(0), 0, 40); cs_lock_of(A(0)); RET(1); }
 static void InitializeCriticalSectionEx_(CPU *c) { memset(AP(0), 0, 40); cs_lock_of(A(0)); RET(1); }
-static void EnterCriticalSection_(CPU *c)
+void w64_cs_enter_fast(uint64_t cs)
 {
-    uint64_t cs = A(0), me = w64_thread_id();
+    uint64_t me = w64_thread_id();
     cs_lock_t *m = cs_lock_of(cs);
     cs_enter(m, me);
     wr32(cs + 0xC, m->rec);
     wr64(cs + 0x10, me);
+}
+void w64_cs_leave_fast(uint64_t cs)
+{
+    cs_lock_t *m = cs_lock_of(cs);
+    uint32_t r = m->rec;
+    wr32(cs + 0xC, r > 0 ? r - 1 : 0);
+    if (r <= 1) wr64(cs + 0x10, 0);
+    cs_leave(m);
+}
+static void EnterCriticalSection_(CPU *c)
+{
+    w64_cs_enter_fast(A(0));
     RETV();
 }
 static void TryEnterCriticalSection_(CPU *c)
@@ -564,12 +576,7 @@ static void TryEnterCriticalSection_(CPU *c)
 }
 static void LeaveCriticalSection_(CPU *c)
 {
-    uint64_t cs = A(0);
-    cs_lock_t *m = cs_lock_of(cs);
-    uint32_t r = m->rec;
-    wr32(cs + 0xC, r > 0 ? r - 1 : 0);
-    if (r <= 1) wr64(cs + 0x10, 0);
-    cs_leave(m);
+    w64_cs_leave_fast(A(0));
     RETV();
 }
 static void DeleteCriticalSection_(CPU *c)
@@ -718,6 +725,10 @@ static void srw_unlock_s(srw_t *s)
         }
     }
 }
+void w64_srw_lock_x_fast(uint64_t p) { srw_lock_x(srw_of(p)); }
+void w64_srw_lock_s_fast(uint64_t p) { srw_lock_s(srw_of(p)); }
+void w64_srw_unlock_x_fast(uint64_t p) { srw_unlock_x(srw_of(p)); }
+void w64_srw_unlock_s_fast(uint64_t p) { srw_unlock_s(srw_of(p)); }
 static void AcquireSRWLockExclusive_(CPU *c) { srw_lock_x(srw_of(A(0))); RETV(); }
 static void AcquireSRWLockShared_(CPU *c) { srw_lock_s(srw_of(A(0))); RETV(); }
 static void ReleaseSRWLockExclusive_(CPU *c) { srw_unlock_x(srw_of(A(0))); RETV(); }
@@ -771,16 +782,24 @@ static void SleepConditionVariableSRW_(CPU *c)
     if (to) { w64_set_last_error(1460 /* ERROR_TIMEOUT */); RET(0); }
     RET(1);
 }
+void w64_wake_cv_fast(uint64_t p)
+{
+    cond_t *cv = cond_of(p);
+    pthread_mutex_lock(&cv->m); cv->seq++; pthread_cond_signal(&cv->cv); pthread_mutex_unlock(&cv->m);
+}
+void w64_wake_all_cv_fast(uint64_t p)
+{
+    cond_t *cv = cond_of(p);
+    pthread_mutex_lock(&cv->m); cv->seq++; pthread_cond_broadcast(&cv->cv); pthread_mutex_unlock(&cv->m);
+}
 static void WakeConditionVariable_(CPU *c)
 {
-    cond_t *cv = cond_of(A(0));
-    pthread_mutex_lock(&cv->m); cv->seq++; pthread_cond_signal(&cv->cv); pthread_mutex_unlock(&cv->m);
+    w64_wake_cv_fast(A(0));
     RETV();
 }
 static void WakeAllConditionVariable_(CPU *c)
 {
-    cond_t *cv = cond_of(A(0));
-    pthread_mutex_lock(&cv->m); cv->seq++; pthread_cond_broadcast(&cv->cv); pthread_mutex_unlock(&cv->m);
+    w64_wake_all_cv_fast(A(0));
     RETV();
 }
 
@@ -1193,6 +1212,12 @@ void w64_sem_release(uint64_t h)
     if (o->kind == H_EVENT) { event_set_fast(o); return; }
     pthread_mutex_lock(&o->mu);
     wobj_wake_unlock(o, 1, 0);
+}
+void w64_event_signal(uint64_t h)
+{
+    if (!h || w64_handle_type(h) != H_EVENT) return;
+    wobj_t *o = w64_handle_get(h, H_EVENT);
+    if (o) event_set_fast(o);
 }
 
 static int w_ready(wobj_t *o, uint64_t me)

@@ -175,8 +175,11 @@ final class StevenMXZDriverCatalog {
             return tier == 6 || tier == 7;
         }
 
-        boolean releaseUniversal = releaseText.contains("a6xx")
+        boolean mentionsAllTiers = releaseText.contains("a6xx")
                 && releaseText.contains("a7xx") && releaseText.contains("a8xx");
+        boolean releaseUniversal = mentionsAllTiers
+                && (releaseText.contains("single driver")
+                    || releaseText.contains("compatible with a6xx"));
         if (releaseUniversal) return true;
 
         if (tier == 8) {

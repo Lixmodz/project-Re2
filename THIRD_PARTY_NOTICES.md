@@ -37,7 +37,8 @@ Building the Android APK fetches and links the following open-source third-party
 ## `stb_vorbis` / `stb`
 - **Project**: <https://github.com/nothings/stb>
 - **License**: MIT / Public Domain (Unlicense)
-- **Usage**: Optional runtime utility headers.
+- **Pinned source**: `stb_vorbis.c` at commit `6b5799bae8a1fe3792691ef4b72ae26434c3e799`.
+- **Usage**: Ogg Vorbis audio decoding for the native `libvorbisfile_64.dll` compatibility layer (`runtime/src/vorbis.c`).
 
 ## Game Trademarks & Copyright
 All third-party engine and title trademarks belong to their respective owners. This is an independent, unofficial open-source compatibility project and is not affiliated with or endorsed by the original rights holders You must own a legal PC copy of the game (Steam DX11 non-RT branch) to supply the game files.

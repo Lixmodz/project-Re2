@@ -164,19 +164,27 @@ final class StevenMXZDriverCatalog {
     }
 
     private static boolean compatibleAsset(String releaseText, String assetName, int tier) {
+        boolean gen8Asset = assetName.contains("gen8") || assetName.contains("a8xx");
+        if (gen8Asset) return tier == 8;
+
+        // These filenames are the separate A6xx/A7xx packages shipped beside Gen8 assets.
+        if (assetName.contains("v27.0.0-r2") || assetName.contains("v27.0.0-r1")) {
+            return tier == 7;
+        }
+        if (assetName.contains("v26.3.0")) {
+            return tier == 6 || tier == 7;
+        }
+
         boolean releaseUniversal = releaseText.contains("a6xx")
                 && releaseText.contains("a7xx") && releaseText.contains("a8xx");
         if (releaseUniversal) return true;
 
-        boolean gen8Asset = assetName.contains("gen8") || assetName.contains("a8xx");
-        if (tier == 8) return gen8Asset;
-        if (gen8Asset) return false;
-
-        boolean a7Asset = assetName.contains("a7xx") || assetName.contains("v27.0.0-r2")
-                || assetName.contains("v27.0.0-r1");
-        boolean a6Asset = assetName.contains("a6xx") || assetName.contains("v26.3.0");
-        if (tier == 7) return releaseText.contains("a7xx") || a7Asset || a6Asset;
-        if (tier == 6) return releaseText.contains("a6xx") || a6Asset;
+        if (tier == 8) {
+            return (releaseText.contains("a8xx") || releaseText.contains("adreno 8"))
+                    && !releaseText.contains("a7xx") && !releaseText.contains("a6xx");
+        }
+        if (tier == 7) return releaseText.contains("a7xx");
+        if (tier == 6) return releaseText.contains("a6xx");
         return false;
     }
 

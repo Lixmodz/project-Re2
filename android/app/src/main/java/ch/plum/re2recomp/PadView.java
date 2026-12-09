@@ -417,7 +417,7 @@ public class PadView extends View {
                 boolean down = !editMode && (held & b.bits) != 0;
                 boolean dragging = editMode && dragTarget == i;
                 fill.setColor(dragging ? Color.argb(190, 255, 165, 32)
-                        : down ? Color.argb(alpha(190), 218, 56, 58)
+                        : down ? Color.argb(alpha(190), 126, 67, 220)
                         : Color.argb(alpha(85), 0, 0, 0));
                 if (b.round) { cv.drawOval(b.r, fill); cv.drawOval(b.r, stroke); }
                 else { cv.drawRoundRect(b.r, 14, 14, fill); cv.drawRoundRect(b.r, 14, 14, stroke); }
@@ -435,7 +435,7 @@ public class PadView extends View {
             smallText.setColor(Color.argb(245, 255, 214, 102));
             cv.drawText("EDIT LAYOUT — Drag to move · Pinch to resize", banner.centerX(), banner.centerY() + smallText.getTextSize() / 3f, smallText);
 
-            fill.setColor(Color.argb(220, 48, 168, 84));
+            fill.setColor(Color.argb(220, 126, 67, 220));
             stroke.setColor(Color.argb(240, 255, 255, 255));
             cv.drawRoundRect(editDoneBtn, 12, 12, fill);
             cv.drawRoundRect(editDoneBtn, 12, 12, stroke);

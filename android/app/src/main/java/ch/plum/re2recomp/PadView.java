@@ -352,8 +352,8 @@ public class PadView extends View {
             float tw = smallText.measureText(label);
             float u = Math.min(viewW, viewH) / 12f;
             RectF pill = new RectF(u * 0.4f, u * 0.38f, u * 0.95f + tw, u * 1.10f);
-            fill.setColor(Color.argb(145, 16, 14, 18));
-            stroke.setColor(Color.argb(140, 218, 56, 58));
+            fill.setColor(Color.argb(165, 18, 11, 29));
+            stroke.setColor(Color.argb(185, 151, 105, 224));
             cv.drawRoundRect(pill, 12, 12, fill);
             cv.drawRoundRect(pill, 12, 12, stroke);
             smallText.setColor(Color.argb(240, 245, 242, 238));
@@ -361,7 +361,7 @@ public class PadView extends View {
         }
 
         /* Top-right buttons: [⚙] [Pad] */
-        fill.setColor(drawerOpen ? Color.argb(190, 218, 56, 58) : Color.argb(105, 0, 0, 0));
+        fill.setColor(drawerOpen ? Color.argb(200, 126, 67, 220) : Color.argb(105, 0, 0, 0));
         stroke.setColor(Color.argb(180, 255, 255, 255));
         cv.drawRoundRect(gearBtn, 12, 12, fill);
         cv.drawRoundRect(gearBtn, 12, 12, stroke);
@@ -434,14 +434,14 @@ public class PadView extends View {
 
     private void drawQuickDrawer(Canvas cv) {
         fill.setColor(Color.argb(225, 18, 16, 20));
-        stroke.setColor(Color.argb(210, 218, 56, 58));
+        stroke.setColor(Color.argb(210, 151, 105, 224));
         cv.drawRoundRect(drawerRect, 20, 20, fill);
         cv.drawRoundRect(drawerRect, 20, 20, stroke);
 
         String dxvk = "";
         try { dxvk = Re2Activity.nativeGetDxvkName(); } catch (Throwable ignored) { }
         float u = Math.min(viewW, viewH) / 12f;
-        leftText.setColor(Color.rgb(236, 92, 94));
+        leftText.setColor(Color.rgb(190, 145, 255));
         cv.drawText("Quick Settings  ·  DXVK " + dxvk, drawerRect.left + u * 0.4f, drawerRect.top + u * 0.72f, leftText);
 
         fill.setColor(Color.argb(150, 60, 54, 58));
@@ -462,11 +462,11 @@ public class PadView extends View {
         };
         for (int i = 0; i < drawerRows.length; i++) {
             RectF rr = drawerRows[i];
-            fill.setColor(i == 0 && editMode ? Color.argb(190, 196, 132, 24) : Color.argb(155, 42, 38, 44));
+            fill.setColor(i == 0 && editMode ? Color.argb(190, 196, 132, 24) : Color.argb(175, 35, 25, 53));
             stroke.setColor(Color.argb(110, 255, 255, 255));
             cv.drawRoundRect(rr, 12, 12, fill);
             cv.drawRoundRect(rr, 12, 12, stroke);
-            leftText.setColor(Color.rgb(242, 238, 234));
+            leftText.setColor(Color.rgb(235, 228, 255));
             cv.drawText(labels[i], rr.left + u * 0.35f, rr.centerY() + leftText.getTextSize() / 3f, leftText);
         }
     }

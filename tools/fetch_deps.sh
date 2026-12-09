@@ -15,6 +15,20 @@ mkdir -p "$TP/dl"
 cd "$TP"
 get() { [ -s "$2" ] || curl -fsSL -o "$2" "$1"; }
 
+# stb_vorbis is included by runtime/src/vorbis.c. Pin the upstream commit so
+# clean CI builds always fetch the exact source expected by the runtime.
+STB_COMMIT=6b5799bae8a1fe3792691ef4b72ae26434c3e799
+mkdir -p "$TP/stb"
+if [ ! -s "$TP/stb/stb_vorbis.c" ]; then
+  echo "fetch stb_vorbis at $STB_COMMIT"
+  get "https://raw.githubusercontent.com/nothings/stb/$STB_COMMIT/stb_vorbis.c" "$TP/stb/stb_vorbis.c"
+fi
+grep -q "Ogg Vorbis audio decoder" "$TP/stb/stb_vorbis.c" || {
+  echo "error: fetched stb_vorbis.c is invalid" >&2
+  rm -f "$TP/stb/stb_vorbis.c"
+  exit 1
+}
+
 if [ ! -d dxvk-native/.git ]; then
   git clone -q --depth 1 --branch "$DXVK_TAG" "$DXVK_REPO" dxvk-native
   echo "dxvk-native $DXVK_TAG"

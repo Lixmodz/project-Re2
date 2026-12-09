@@ -102,6 +102,7 @@ final class StevenMXZDriverCatalog {
                     String lowerName = name.toLowerCase(Locale.ROOT);
                     if (!lowerName.endsWith(".zip")) continue;
                     if (!samsung && lowerName.contains("oneui")) continue;
+                    if (!compatibleAsset(details, lowerName, tier)) continue;
                     String url = asset.optString("browser_download_url", "");
                     if (url.isEmpty()) continue;
                     long size = asset.optLong("size", 0L);
@@ -159,6 +160,23 @@ final class StevenMXZDriverCatalog {
         if (tier == 8) return a8 || universal;
         if (tier == 7) return a7 || universal;
         if (tier == 6) return a6 || universal;
+        return false;
+    }
+
+    private static boolean compatibleAsset(String releaseText, String assetName, int tier) {
+        boolean releaseUniversal = releaseText.contains("a6xx")
+                && releaseText.contains("a7xx") && releaseText.contains("a8xx");
+        if (releaseUniversal) return true;
+
+        boolean gen8Asset = assetName.contains("gen8") || assetName.contains("a8xx");
+        if (tier == 8) return gen8Asset;
+        if (gen8Asset) return false;
+
+        boolean a7Asset = assetName.contains("a7xx") || assetName.contains("v27.0.0-r2")
+                || assetName.contains("v27.0.0-r1");
+        boolean a6Asset = assetName.contains("a6xx") || assetName.contains("v26.3.0");
+        if (tier == 7) return releaseText.contains("a7xx") || a7Asset || a6Asset;
+        if (tier == 6) return releaseText.contains("a6xx") || a6Asset;
         return false;
     }
 

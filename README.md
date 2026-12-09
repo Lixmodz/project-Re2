@@ -51,8 +51,6 @@ The first launch may take longer while the app prepares code and graphics caches
 ## Screenshots
 
 <p align="center">
-  <img src="docs/screenshots/re2-police-station.png" width="48%" alt="Leon in the Raccoon City police station" />
-  <img src="docs/screenshots/re2-engine-intro.png" width="48%" alt="RE Engine intro with Android touch controls" />
   <img src="docs/screenshots/re2-title-screen.png" width="48%" alt="Resident Evil 2 title screen with touch controls" />
   <img src="docs/screenshots/re2-gas-station.png" width="48%" alt="Claire outside the gas station with touch controls" />
   <img src="docs/images/android-gas-station-pad.jpg" width="48%" alt="Resident Evil 2 on Android" />

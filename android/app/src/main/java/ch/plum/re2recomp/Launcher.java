@@ -1,6 +1,7 @@
 package ch.plum.re2recomp;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Intent;
@@ -166,6 +167,39 @@ public class Launcher extends Activity {
     static File userDir(Activity a) { return new File(a.getExternalFilesDir(null), "user"); }
     static File jitCacheDir(Activity a) { return new File(userDir(a), "jit_cache"); }
 
+
+    private android.graphics.drawable.GradientDrawable shape(int color, int strokeColor) {
+        android.graphics.drawable.GradientDrawable d = new android.graphics.drawable.GradientDrawable();
+        d.setColor(color);
+        d.setCornerRadius(dp(16));
+        if (strokeColor != 0) d.setStroke(dp(1), strokeColor);
+        return d;
+    }
+
+    private void stylePremium(View view) {
+        if (view instanceof Button) {
+            Button b = (Button) view;
+            b.setAllCaps(false);
+            b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+            b.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+            b.setTextColor(Color.rgb(235, 228, 255));
+            b.setPadding(dp(12), dp(10), dp(12), dp(10));
+            b.setMinHeight(dp(48));
+            b.setElevation(dp(2));
+            b.setBackground(shape(Color.rgb(35, 25, 53), Color.rgb(83, 57, 121)));
+            if (b == play) {
+                b.setTextColor(Color.WHITE);
+                b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+                b.setBackground(shape(Color.rgb(126, 67, 220), Color.rgb(190, 147, 255)));
+                b.setElevation(dp(5));
+            }
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) stylePremium(group.getChildAt(i));
+        }
+    }
+
     private int dp(int v) { return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics()); }
 
     private static long dirSize(File f) {
@@ -190,7 +224,7 @@ public class Launcher extends Activity {
         if ("turnip".equals(mode)) return getString(R.string.drv_turnip);
         if ("system".equals(mode)) return getString(R.string.drv_system);
         VulkanDriverManager.CustomDriver cd = VulkanDriverManager.findSelected(this, p);
-        if (cd != null) return getString(R.string.drv_custom, cd.name);
+        if (cd != null) return getString(R.string.drv_custom, cd.name + (cd.version.isEmpty() ? " · version N/D" : " · v" + cd.version));
         return getString(R.string.drv_auto);
     }
 
@@ -382,7 +416,7 @@ public class Launcher extends Activity {
           .append(" shaders=").append(p.getString(PREF_SHADER_THREADS, "2")).append('\n');
         VulkanDriverManager.CustomDriver cd = VulkanDriverManager.findSelected(this, p);
         if (cd != null) {
-            sb.append("Custom Vulkan Driver: ").append(cd.name).append(" (").append(cd.dirPath).append('/').append(cd.libName).append(")\n");
+            sb.append("Custom Vulkan Driver: ").append(cd.name).append(cd.version.isEmpty() ? " (version N/D)" : " v" + cd.version).append(" (").append(cd.dirPath).append('/').append(cd.libName).append(")\n");
         }
         String lastDiag = readSmallFile(new File(userDir(this), "last_diag.txt"));
         if (!lastDiag.isEmpty()) {
@@ -537,18 +571,19 @@ public class Launcher extends Activity {
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
         col.setPadding(dp(28), dp(22), dp(28), dp(22));
-        col.setBackgroundColor(Color.rgb(18, 14, 16));
+        col.setBackgroundColor(Color.rgb(11, 7, 18));
 
         TextView title = new TextView(this);
         title.setText(R.string.app_name);
-        title.setTextColor(Color.rgb(218, 56, 58));
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 32);
+        title.setTextColor(Color.rgb(190, 145, 255));
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 30);
+        title.setLetterSpacing(0.035f);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         col.addView(title);
 
         TextView credit = new TextView(this);
         credit.setText("Modified and Enhanced by XHYN_PH");
-        credit.setTextColor(Color.rgb(236, 132, 134));
+        credit.setTextColor(Color.rgb(190, 145, 255));
         credit.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         credit.setPaintFlags(credit.getPaintFlags() | android.graphics.Paint.UNDERLINE_TEXT_FLAG);
         credit.setPadding(0, dp(2), 0, dp(4));
@@ -560,14 +595,16 @@ public class Launcher extends Activity {
 
         TextView sub = new TextView(this);
         sub.setText(getString((!BuildConfig.LAZY_JIT || Re2Activity.hasBundledAot(this)) ? R.string.subtitle_aot : R.string.subtitle_lazy, BuildConfig.VERSION_NAME));
-        sub.setTextColor(Color.rgb(182, 174, 170));
+        sub.setTextColor(Color.rgb(173, 161, 193));
+        sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         sub.setPadding(0, 0, 0, dp(14));
         col.addView(sub);
 
         status = new TextView(this);
-        status.setTextColor(Color.rgb(236, 232, 228));
+        status.setTextColor(Color.rgb(239, 232, 255));
+        status.setBackground(shape(Color.rgb(25, 18, 38), Color.rgb(58, 42, 82)));
         status.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-        status.setPadding(0, 0, 0, dp(8));
+        status.setPadding(dp(14), dp(12), dp(14), dp(12));
         col.addView(status);
 
         bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
@@ -638,7 +675,7 @@ public class Launcher extends Activity {
         drvBtn.setOnClickListener(v -> cycleDriver());
         importDrvBtn = new Button(this);
         importDrvBtn.setText(R.string.btn_import_driver);
-        importDrvBtn.setOnClickListener(v -> pickDriver());
+        importDrvBtn.setOnClickListener(v -> showDriverSourceDialog());
         removeDrvBtn = new Button(this);
         removeDrvBtn.setText(R.string.btn_remove_driver);
         removeDrvBtn.setOnClickListener(v -> {
@@ -846,8 +883,9 @@ public class Launcher extends Activity {
 
         ScrollView sv = new ScrollView(this);
         sv.setFillViewport(true);
-        sv.setBackgroundColor(Color.rgb(18, 14, 16));
+        sv.setBackgroundColor(Color.rgb(11, 7, 18));
         sv.addView(col);
+        stylePremium(col);
         setContentView(sv);
         refresh();
         if (getIntent().getBooleanExtra("autostart", false) && GameImporter.installed(gameDir(this))) {
@@ -978,6 +1016,92 @@ public class Launcher extends Activity {
         i.setType("*/*");
         i.putExtra(Intent.EXTRA_MIME_TYPES, new String[] { "application/zip", "application/x-zip-compressed", "application/octet-stream" });
         startActivityForResult(i, PICK_PACK);
+    }
+
+    private void showDriverSourceDialog() {
+        String[] options = { "StevenMXZ Turnip catalog", "Import .zip / .so from device" };
+        new AlertDialog.Builder(this)
+                .setTitle("Vulkan Drivers")
+                .setItems(options, (dialog, which) -> {
+                    if (which == 0) showStevenMXZCatalog();
+                    else pickDriver();
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void showStevenMXZCatalog() {
+        AlertDialog loading = new AlertDialog.Builder(this)
+                .setTitle("StevenMXZ Turnip")
+                .setMessage("Checking releases compatible with this Adreno GPU…")
+                .setCancelable(false)
+                .create();
+        loading.show();
+        new Thread(() -> {
+            try {
+                List<StevenMXZDriverCatalog.Asset> assets = StevenMXZDriverCatalog.fetchCompatible(this);
+                ui.post(() -> {
+                    if (isFinishing()) return;
+                    loading.dismiss();
+                    if (assets.isEmpty()) {
+                        new AlertDialog.Builder(this)
+                                .setTitle("StevenMXZ Turnip")
+                                .setMessage("No compatible Turnip ZIP packages were found for the detected Adreno tier.")
+                                .setPositiveButton("OK", null)
+                                .show();
+                        return;
+                    }
+                    String[] labels = new String[assets.size()];
+                    for (int i = 0; i < assets.size(); i++) labels[i] = assets.get(i).label();
+                    new AlertDialog.Builder(this)
+                            .setTitle("Compatible Turnip builds · " + assets.size())
+                            .setItems(labels, (dialog, which) -> downloadStevenMXZDriver(assets.get(which)))
+                            .setNegativeButton("Close", null)
+                            .show();
+                });
+            } catch (Exception e) {
+                ui.post(() -> {
+                    if (isFinishing()) return;
+                    loading.dismiss();
+                    new AlertDialog.Builder(this)
+                            .setTitle("Driver catalog unavailable")
+                            .setMessage(String.valueOf(e.getMessage()))
+                            .setPositiveButton("OK", null)
+                            .show();
+                });
+            }
+        }, "turnip-catalog").start();
+    }
+
+    private void downloadStevenMXZDriver(StevenMXZDriverCatalog.Asset asset) {
+        AlertDialog loading = new AlertDialog.Builder(this)
+                .setTitle("Downloading " + asset.name)
+                .setMessage("Downloading and checking the ARM64 Vulkan library…")
+                .setCancelable(false)
+                .create();
+        loading.show();
+        new Thread(() -> {
+            try {
+                File archive = StevenMXZDriverCatalog.download(this, asset);
+                VulkanDriverManager.CustomDriver driver =
+                        VulkanDriverManager.importDownloadedFile(this, archive, asset.tag);
+                getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                        .putString(VulkanDriverManager.PREF_DRIVER_MODE, "custom:" + driver.id).apply();
+                ui.post(() -> {
+                    if (isFinishing()) return;
+                    loading.dismiss();
+                    updateSettingButtons();
+                    status.setText(getString(R.string.drv_imported,
+                            driver.name + (driver.version.isEmpty() ? "" : " · " + driver.version)));
+                });
+            } catch (Exception e) {
+                ui.post(() -> {
+                    if (isFinishing()) return;
+                    loading.dismiss();
+                    status.setText(getString(R.string.drv_import_failed, String.valueOf(e.getMessage())));
+                });
+            }
+        }, "turnip-download").start();
     }
 
     private void pickDriver() {

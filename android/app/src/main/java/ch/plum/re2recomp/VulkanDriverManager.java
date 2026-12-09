@@ -31,12 +31,14 @@ final class VulkanDriverManager {
         final String name;
         final String dirPath;
         final String libName;
+        final String version;
 
-        CustomDriver(String id, String name, String dirPath, String libName) {
+        CustomDriver(String id, String name, String dirPath, String libName, String version) {
             this.id = id;
             this.name = name;
             this.dirPath = dirPath;
             this.libName = libName;
+            this.version = version != null ? version.trim() : "";
         }
     }
 
@@ -61,8 +63,9 @@ final class VulkanDriverManager {
                 JSONObject j = new JSONObject(new String(b, 0, n, StandardCharsets.UTF_8));
                 String name = j.optString("name", d.getName());
                 String lib = j.optString("libraryName", "");
-                if (!lib.isEmpty() && new File(d, lib).isFile()) {
-                    out.add(new CustomDriver(d.getName(), name, d.getAbsolutePath(), lib));
+                String version = j.optString("version", j.optString("driverVersion", j.optString("libraryVersion", "")));
+                if (!lib.isEmpty() && new File(d, lib).isFile() && isArm64Elf(new File(d, lib))) {
+                    out.add(new CustomDriver(d.getName(), name, d.getAbsolutePath(), lib, version));
                 }
             } catch (Exception ignored) {
             }
@@ -112,6 +115,7 @@ final class VulkanDriverManager {
 
         String niceName = rawName.replaceFirst("\\.(zip|so)$", "");
         String libName = null;
+        String version = "";
 
         try {
             if (lower.endsWith(".so")) {
@@ -155,6 +159,7 @@ final class VulkanDriverManager {
                     JSONObject mj = new JSONObject(metaJson);
                     String n = mj.optString("name", "");
                     String l = new File(mj.optString("libraryName", "").replace('\\', '/')).getName();
+                    version = mj.optString("version", mj.optString("driverVersion", mj.optString("libraryVersion", mj.optString("buildVersion", ""))));
                     if (!n.isEmpty()) niceName = n;
                     if (!l.isEmpty() && new File(dest, l).isFile()) libName = l;
                 }
@@ -168,14 +173,38 @@ final class VulkanDriverManager {
             JSONObject info = new JSONObject();
             info.put("name", niceName);
             info.put("libraryName", libName);
+            info.put("version", version);
             try (FileOutputStream out = new FileOutputStream(new File(dest, META_FILE))) {
                 out.write(info.toString().getBytes(StandardCharsets.UTF_8));
             }
-            return new CustomDriver(id, niceName, dest.getAbsolutePath(), libName);
+            return new CustomDriver(id, niceName, dest.getAbsolutePath(), libName, version);
         } catch (Exception e) {
             deleteRec(dest);
             throw e;
         }
+    }
+
+    static CustomDriver importDownloadedFile(Context ctx, File archive, String releaseVersion) throws Exception {
+        if (archive == null || !archive.isFile()) throw new Exception("Downloaded driver archive is missing.");
+        CustomDriver imported = importUri(ctx, Uri.fromFile(archive));
+        if (imported.version != null && !imported.version.isEmpty()) return imported;
+
+        String version = releaseVersion != null ? releaseVersion.trim() : "";
+        if (version.isEmpty()) return imported;
+        File metadata = new File(imported.dirPath, META_FILE);
+        JSONObject info = new JSONObject();
+        if (metadata.isFile()) {
+            try (InputStream in = new java.io.FileInputStream(metadata)) {
+                byte[] b = new byte[(int) Math.min(metadata.length(), 65536)];
+                int n = in.read(b);
+                if (n > 0) info = new JSONObject(new String(b, 0, n, StandardCharsets.UTF_8));
+            }
+        }
+        info.put("version", version);
+        try (FileOutputStream out = new FileOutputStream(metadata)) {
+            out.write(info.toString().getBytes(StandardCharsets.UTF_8));
+        }
+        return new CustomDriver(imported.id, imported.name, imported.dirPath, imported.libName, version);
     }
 
     private static boolean isArm64Elf(File f) {

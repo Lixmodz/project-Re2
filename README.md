@@ -38,12 +38,12 @@ Choose your resolution and frame rate in the launcher, then play with **touch co
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/screenshots/re2-title-screen.png" alt="Title screen with touch controls" /><br><sub>Title screen with touch controls</sub></td>
-    <td width="50%"><img src="docs/screenshots/re2-gas-station.png" alt="Claire at the gas station" /><br><sub>Claire at the gas station</sub></td>
+    <td width="50%"><img src="docs/screenshots/re2-title-screen.png" alt="Title screen with touch controls" /><br><sub></sub></td>
+    <td width="50%"><img src="docs/screenshots/re2-gas-station.png" alt="Claire at the gas station" /><br><sub></sub></td>
   </tr>
   <tr>
-    <td width="50%"><img src="docs/images/android-gas-station-pad.jpg" alt="Leon at the gas station" /><br><sub>Leon at the gas station</sub></td>
-    <td width="50%"><img src="docs/images/android-gas-station-flashlight.jpg" alt="Exploring inside the station" /><br><sub>Exploring inside the station</sub></td>
+    <td width="50%"><img src="docs/images/android-gas-station-pad.jpg" alt="Leon at the gas station" /><br><sub></sub></td>
+    <td width="50%"><img src="docs/images/android-gas-station-flashlight.jpg" alt="Exploring inside the station" /><br><sub></sub></td>
   </tr>
 </table>
 

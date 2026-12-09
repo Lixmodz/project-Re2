@@ -48,12 +48,14 @@ if [ ! -s dxvk-gplall/include/native/directx/d3dcommon.h ]; then
   echo "error: DXVK DirectX headers missing (d3dcommon.h)" >&2
   exit 1
 fi
-if ! grep -q "VK_HEADER_VERSION" dxvk-gplall/include/vulkan/vulkan_core.h; then
-  echo "error: DXVK Vulkan-Headers submodule is missing or invalid" >&2
+# Vulkan-Headers and SPIRV-Headers keep their own upstream include/
+# directory inside each submodule. DXVK's Meson build adds these exact roots.
+if [ ! -s dxvk-gplall/include/vulkan/include/vulkan/vulkan_core.h ]; then
+  echo "error: DXVK Vulkan-Headers missing (include/vulkan/vulkan_core.h)" >&2
   exit 1
 fi
-if ! grep -q "SpvOp" dxvk-gplall/include/spirv/spirv.h; then
-  echo "error: DXVK SPIRV-Headers submodule is missing or invalid" >&2
+if [ ! -s dxvk-gplall/include/spirv/include/spirv/unified1/spirv.h ]; then
+  echo "error: DXVK SPIRV-Headers missing (include/spirv/unified1/spirv.h)" >&2
   exit 1
 fi
 

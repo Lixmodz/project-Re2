@@ -37,7 +37,8 @@ public class PadView extends View {
         final int bits;
         final RectF r = new RectF();
         final boolean round;
-        float offX, offY; /* normalized (-0.8..+0.8) layout offset */
+        float offX, offY; /* normalized layout offset */
+        float sizeScale = 1.0f; /* independently pinch-scalable */
 
         Btn(String id, String label, int bits, boolean round) {
             this.id = id;
@@ -78,6 +79,9 @@ public class PadView extends View {
     private boolean showFpsOverlay;
     private float touchOpacity = 0.75f;
     private float touchScale = 1.0f;
+    private float lStickScale = 1.0f, rStickScale = 1.0f;
+    private int pinchTarget = -99;
+    private float pinchStartDistance, pinchStartScale;
     private float mouseSens = 1.0f;
     private int rumbleMode = 3;
 
@@ -189,21 +193,23 @@ public class PadView extends View {
     private void loadLayout() {
         String raw = prefs.getString(PREF_LAYOUT, "");
         lStickOffX = lStickOffY = rStickOffX = rStickOffY = 0f;
-        for (Btn b : btns) { b.offX = 0f; b.offY = 0f; }
+        for (Btn b : btns) { b.offX = 0f; b.offY = 0f; b.sizeScale = 1.0f; }
+        lStickScale = rStickScale = 1.0f;
         if (raw == null || raw.isEmpty()) return;
         for (String tok : raw.split(";")) {
             String[] kv = tok.split("=");
             if (kv.length != 2) continue;
             String[] xy = kv[1].split(",");
-            if (xy.length != 2) continue;
+            if (xy.length < 2) continue;
             try {
                 float ox = Float.parseFloat(xy[0]);
                 float oy = Float.parseFloat(xy[1]);
-                if ("ls_stick".equals(kv[0])) { lStickOffX = ox; lStickOffY = oy; }
-                else if ("rs_stick".equals(kv[0])) { rStickOffX = ox; rStickOffY = oy; }
+                float size = xy.length >= 3 ? Math.max(0.01f, Float.parseFloat(xy[2])) : 1.0f;
+                if ("ls_stick".equals(kv[0])) { lStickOffX = ox; lStickOffY = oy; lStickScale = size; }
+                else if ("rs_stick".equals(kv[0])) { rStickOffX = ox; rStickOffY = oy; rStickScale = size; }
                 else {
                     for (Btn b : btns) {
-                        if (b.id.equals(kv[0])) { b.offX = ox; b.offY = oy; break; }
+                        if (b.id.equals(kv[0])) { b.offX = ox; b.offY = oy; b.sizeScale = size; break; }
                     }
                 }
             } catch (NumberFormatException ignored) { }
@@ -212,20 +218,21 @@ public class PadView extends View {
 
     private void saveLayout() {
         StringBuilder sb = new StringBuilder();
-        if (lStickOffX != 0f || lStickOffY != 0f)
-            sb.append(String.format(Locale.US, "ls_stick=%.4f,%.4f;", lStickOffX, lStickOffY));
-        if (rStickOffX != 0f || rStickOffY != 0f)
-            sb.append(String.format(Locale.US, "rs_stick=%.4f,%.4f;", rStickOffX, rStickOffY));
+        if (lStickOffX != 0f || lStickOffY != 0f || lStickScale != 1.0f)
+            sb.append(String.format(Locale.US, "ls_stick=%.4f,%.4f,%.4f;", lStickOffX, lStickOffY, lStickScale));
+        if (rStickOffX != 0f || rStickOffY != 0f || rStickScale != 1.0f)
+            sb.append(String.format(Locale.US, "rs_stick=%.4f,%.4f,%.4f;", rStickOffX, rStickOffY, rStickScale));
         for (Btn b : btns) {
-            if (b.offX != 0f || b.offY != 0f)
-                sb.append(String.format(Locale.US, "%s=%.4f,%.4f;", b.id, b.offX, b.offY));
+            if (b.offX != 0f || b.offY != 0f || b.sizeScale != 1.0f)
+                sb.append(String.format(Locale.US, "%s=%.4f,%.4f,%.4f;", b.id, b.offX, b.offY, b.sizeScale));
         }
         prefs.edit().putString(PREF_LAYOUT, sb.toString()).apply();
     }
 
     private void resetLayout() {
         lStickOffX = lStickOffY = rStickOffX = rStickOffY = 0f;
-        for (Btn b : btns) { b.offX = 0f; b.offY = 0f; }
+        lStickScale = rStickScale = 1.0f;
+        for (Btn b : btns) { b.offX = 0f; b.offY = 0f; b.sizeScale = 1.0f; }
         touchScale = 1.0f;
         touchOpacity = 0.75f;
         prefs.edit()
@@ -244,6 +251,14 @@ public class PadView extends View {
         r.set(cx - hw, cy - hh, cx + hw, cy + hh);
     }
 
+    private static void scaleRect(RectF r, float scale) {
+        if (scale == 1.0f) return;
+        float hw = r.width() * 0.5f * scale;
+        float hh = r.height() * 0.5f * scale;
+        float cx = r.centerX(), cy = r.centerY();
+        r.set(cx - hw, cy - hh, cx + hw, cy + hh);
+    }
+
     private void recomputeLayout() {
         int w = viewW, h = viewH;
         if (w <= 0 || h <= 0) return;
@@ -251,12 +266,12 @@ public class PadView extends View {
         float sc = touchScale;
 
         /* Left analog stick */
-        stickR = u * 1.55f * sc;
+        stickR = u * 1.55f * sc * lStickScale;
         stickCx = Math.max(stickR + 8f, Math.min(w - stickR - 8f, u * 2.3f + lStickOffX * w));
         stickCy = Math.max(stickR + 8f, Math.min(h - stickR - 8f, h - u * 2.5f + lStickOffY * h));
 
         /* Right analog stick */
-        rStickR = u * 1.45f * sc;
+        rStickR = u * 1.45f * sc * rStickScale;
         rStickCx = Math.max(rStickR + 8f, Math.min(w - rStickR - 8f, w - u * 5.9f + rStickOffX * w));
         rStickCy = Math.max(rStickR + 8f, Math.min(h - rStickR - 8f, h - u * 2.35f + rStickOffY * h));
 
@@ -291,6 +306,7 @@ public class PadView extends View {
         btns[15].r.set(dcx + dd - db, dcy - db, dcx + dd + db, dcy + db); // Right
 
         for (Btn btn : btns) {
+            scaleRect(btn.r, btn.sizeScale);
             if (btn.offX != 0f || btn.offY != 0f) {
                 shiftRect(btn.r, btn.offX * w, btn.offY * h, w, h);
             }
@@ -417,7 +433,7 @@ public class PadView extends View {
             cv.drawRoundRect(banner, 14, 14, fill);
             cv.drawRoundRect(banner, 14, 14, stroke);
             smallText.setColor(Color.argb(245, 255, 214, 102));
-            cv.drawText("EDIT LAYOUT — Drag any stick or button", banner.centerX(), banner.centerY() + smallText.getTextSize() / 3f, smallText);
+            cv.drawText("EDIT LAYOUT — Drag to move · Pinch to resize", banner.centerX(), banner.centerY() + smallText.getTextSize() / 3f, smallText);
 
             fill.setColor(Color.argb(220, 48, 168, 84));
             stroke.setColor(Color.argb(240, 255, 255, 255));
@@ -629,6 +645,27 @@ public class PadView extends View {
         return false;
     }
 
+    private float targetScale(int target) {
+        if (target == -1) return lStickScale;
+        if (target == -4) return rStickScale;
+        if (target >= 0 && target < btns.length) return btns[target].sizeScale;
+        return 1.0f;
+    }
+
+    private void setTargetScale(int target, float scale) {
+        if (!Float.isFinite(scale) || scale <= 0f) return;
+        if (target == -1) lStickScale = scale;
+        else if (target == -4) rStickScale = scale;
+        else if (target >= 0 && target < btns.length) btns[target].sizeScale = scale;
+    }
+
+    private static float pointerDistance(MotionEvent e) {
+        if (e.getPointerCount() < 2) return 0f;
+        float dx = e.getX(0) - e.getX(1);
+        float dy = e.getY(0) - e.getY(1);
+        return (float) Math.sqrt(dx * dx + dy * dy);
+    }
+
     @Override public boolean onTouchEvent(MotionEvent e) {
         if (isMouseEvent(e)) {
             int a = e.getActionMasked();
@@ -677,13 +714,14 @@ public class PadView extends View {
             return true;
         }
 
-        /* Drag-to-reposition Layout Edit Mode */
+        /* Drag-to-reposition and two-finger pinch resizing for each touch control. */
         if (editMode) {
             float tx = e.getX(idx), ty = e.getY(idx);
             if (a == MotionEvent.ACTION_DOWN) {
                 if (editDoneBtn.contains(tx, ty) || toggle.contains(tx, ty)) {
                     editMode = false;
                     dragTarget = -99;
+                    pinchTarget = -99;
                     saveLayout();
                     if (gameSurface != null) gameSurface.requestFocus();
                     invalidate();
@@ -692,6 +730,7 @@ public class PadView extends View {
                 if (gearBtn.contains(tx, ty)) {
                     drawerOpen = true;
                     dragTarget = -99;
+                    pinchTarget = -99;
                     saveLayout();
                     invalidate();
                     return true;
@@ -701,6 +740,18 @@ public class PadView extends View {
                     dragTarget = h;
                     dragLastX = tx;
                     dragLastY = ty;
+                    pinchTarget = -99;
+                    invalidate();
+                }
+            } else if (a == MotionEvent.ACTION_POINTER_DOWN && dragTarget != -99 && e.getPointerCount() >= 2) {
+                pinchTarget = dragTarget;
+                pinchStartDistance = pointerDistance(e);
+                pinchStartScale = targetScale(pinchTarget);
+            } else if (a == MotionEvent.ACTION_MOVE && pinchTarget != -99 && e.getPointerCount() >= 2) {
+                float distance = pointerDistance(e);
+                if (pinchStartDistance > 0f && distance > 0f) {
+                    setTargetScale(pinchTarget, Math.max(0.01f, pinchStartScale * distance / pinchStartDistance));
+                    recomputeLayout();
                     invalidate();
                 }
             } else if (a == MotionEvent.ACTION_MOVE && dragTarget != -99 && viewW > 0 && viewH > 0) {
@@ -720,8 +771,14 @@ public class PadView extends View {
                 }
                 recomputeLayout();
                 invalidate();
+            } else if (a == MotionEvent.ACTION_POINTER_UP && pinchTarget != -99) {
+                pinchTarget = -99;
+                dragTarget = -99;
+                saveLayout();
+                invalidate();
             } else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
-                if (dragTarget != -99) {
+                if (dragTarget != -99 || pinchTarget != -99) {
+                    pinchTarget = -99;
                     dragTarget = -99;
                     saveLayout();
                     invalidate();

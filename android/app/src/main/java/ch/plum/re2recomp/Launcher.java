@@ -166,6 +166,39 @@ public class Launcher extends Activity {
     static File userDir(Activity a) { return new File(a.getExternalFilesDir(null), "user"); }
     static File jitCacheDir(Activity a) { return new File(userDir(a), "jit_cache"); }
 
+
+    private android.graphics.drawable.GradientDrawable shape(int color, int strokeColor) {
+        android.graphics.drawable.GradientDrawable d = new android.graphics.drawable.GradientDrawable();
+        d.setColor(color);
+        d.setCornerRadius(dp(16));
+        if (strokeColor != 0) d.setStroke(dp(1), strokeColor);
+        return d;
+    }
+
+    private void stylePremium(View view) {
+        if (view instanceof Button) {
+            Button b = (Button) view;
+            b.setAllCaps(false);
+            b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+            b.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+            b.setTextColor(Color.rgb(235, 228, 255));
+            b.setPadding(dp(12), dp(10), dp(12), dp(10));
+            b.setMinHeight(dp(48));
+            b.setElevation(dp(2));
+            b.setBackground(shape(Color.rgb(35, 25, 53), Color.rgb(83, 57, 121)));
+            if (b == play) {
+                b.setTextColor(Color.WHITE);
+                b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+                b.setBackground(shape(Color.rgb(126, 67, 220), Color.rgb(190, 147, 255)));
+                b.setElevation(dp(5));
+            }
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) stylePremium(group.getChildAt(i));
+        }
+    }
+
     private int dp(int v) { return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics()); }
 
     private static long dirSize(File f) {
@@ -537,18 +570,19 @@ public class Launcher extends Activity {
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
         col.setPadding(dp(28), dp(22), dp(28), dp(22));
-        col.setBackgroundColor(Color.rgb(18, 14, 16));
+        col.setBackgroundColor(Color.rgb(11, 7, 18));
 
         TextView title = new TextView(this);
         title.setText(R.string.app_name);
-        title.setTextColor(Color.rgb(218, 56, 58));
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 32);
+        title.setTextColor(Color.rgb(190, 145, 255));
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 30);
+        title.setLetterSpacing(0.035f);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         col.addView(title);
 
         TextView credit = new TextView(this);
         credit.setText("Modified and Enhanced by XHYN_PH");
-        credit.setTextColor(Color.rgb(236, 132, 134));
+        credit.setTextColor(Color.rgb(190, 145, 255));
         credit.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         credit.setPaintFlags(credit.getPaintFlags() | android.graphics.Paint.UNDERLINE_TEXT_FLAG);
         credit.setPadding(0, dp(2), 0, dp(4));
@@ -560,14 +594,16 @@ public class Launcher extends Activity {
 
         TextView sub = new TextView(this);
         sub.setText(getString((!BuildConfig.LAZY_JIT || Re2Activity.hasBundledAot(this)) ? R.string.subtitle_aot : R.string.subtitle_lazy, BuildConfig.VERSION_NAME));
-        sub.setTextColor(Color.rgb(182, 174, 170));
+        sub.setTextColor(Color.rgb(173, 161, 193));
+        sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         sub.setPadding(0, 0, 0, dp(14));
         col.addView(sub);
 
         status = new TextView(this);
-        status.setTextColor(Color.rgb(236, 232, 228));
+        status.setTextColor(Color.rgb(239, 232, 255));
+        status.setBackground(shape(Color.rgb(25, 18, 38), Color.rgb(58, 42, 82)));
         status.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-        status.setPadding(0, 0, 0, dp(8));
+        status.setPadding(dp(14), dp(12), dp(14), dp(12));
         col.addView(status);
 
         bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
@@ -846,8 +882,9 @@ public class Launcher extends Activity {
 
         ScrollView sv = new ScrollView(this);
         sv.setFillViewport(true);
-        sv.setBackgroundColor(Color.rgb(18, 14, 16));
+        sv.setBackgroundColor(Color.rgb(11, 7, 18));
         sv.addView(col);
+        stylePremium(col);
         setContentView(sv);
         refresh();
         if (getIntent().getBooleanExtra("autostart", false) && GameImporter.installed(gameDir(this))) {

@@ -39,11 +39,21 @@ if [ ! -d dxvk-gplall/.git ]; then
   echo "dxvk-gplall GPLALL-master-2.6.9"
 fi
 
-# DXVK's DirectX headers are a Git submodule. A normal shallow clone leaves
-# include/native/directx empty, which breaks Android compilation at d3dcommon.h.
-git -C dxvk-gplall submodule update --init --depth 1 include/native/directx
+# DXVK's DirectX, Vulkan and SPIR-V headers are Git submodules. A normal
+# shallow clone leaves these directories empty and silently falls back to the
+# older Vulkan headers bundled with the Android NDK.
+git -C dxvk-gplall submodule update --init --depth 1 \
+  include/native/directx include/vulkan include/spirv
 if [ ! -s dxvk-gplall/include/native/directx/d3dcommon.h ]; then
   echo "error: DXVK DirectX headers missing (d3dcommon.h)" >&2
+  exit 1
+fi
+if ! grep -q "VK_HEADER_VERSION" dxvk-gplall/include/vulkan/vulkan_core.h; then
+  echo "error: DXVK Vulkan-Headers submodule is missing or invalid" >&2
+  exit 1
+fi
+if ! grep -q "SpvOp" dxvk-gplall/include/spirv/spirv.h; then
+  echo "error: DXVK SPIRV-Headers submodule is missing or invalid" >&2
   exit 1
 fi
 

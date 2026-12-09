@@ -184,6 +184,29 @@ final class VulkanDriverManager {
         }
     }
 
+    static CustomDriver importDownloadedFile(Context ctx, File archive, String releaseVersion) throws Exception {
+        if (archive == null || !archive.isFile()) throw new Exception("Downloaded driver archive is missing.");
+        CustomDriver imported = importUri(ctx, Uri.fromFile(archive));
+        if (imported.version != null && !imported.version.isEmpty()) return imported;
+
+        String version = releaseVersion != null ? releaseVersion.trim() : "";
+        if (version.isEmpty()) return imported;
+        File metadata = new File(imported.dirPath, META_FILE);
+        JSONObject info = new JSONObject();
+        if (metadata.isFile()) {
+            try (InputStream in = new java.io.FileInputStream(metadata)) {
+                byte[] b = new byte[(int) Math.min(metadata.length(), 65536)];
+                int n = in.read(b);
+                if (n > 0) info = new JSONObject(new String(b, 0, n, StandardCharsets.UTF_8));
+            }
+        }
+        info.put("version", version);
+        try (FileOutputStream out = new FileOutputStream(metadata)) {
+            out.write(info.toString().getBytes(StandardCharsets.UTF_8));
+        }
+        return new CustomDriver(imported.id, imported.name, imported.dirPath, imported.libName, version);
+    }
+
     private static boolean isArm64Elf(File f) {
         if (!f.isFile() || f.length() < 20) return false;
         try (java.io.FileInputStream in = new java.io.FileInputStream(f)) {

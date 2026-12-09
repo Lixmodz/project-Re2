@@ -223,7 +223,7 @@ public class Launcher extends Activity {
         if ("turnip".equals(mode)) return getString(R.string.drv_turnip);
         if ("system".equals(mode)) return getString(R.string.drv_system);
         VulkanDriverManager.CustomDriver cd = VulkanDriverManager.findSelected(this, p);
-        if (cd != null) return getString(R.string.drv_custom, cd.name);
+        if (cd != null) return getString(R.string.drv_custom, cd.name + (cd.version.isEmpty() ? " · version N/D" : " · v" + cd.version));
         return getString(R.string.drv_auto);
     }
 
@@ -415,7 +415,7 @@ public class Launcher extends Activity {
           .append(" shaders=").append(p.getString(PREF_SHADER_THREADS, "2")).append('\n');
         VulkanDriverManager.CustomDriver cd = VulkanDriverManager.findSelected(this, p);
         if (cd != null) {
-            sb.append("Custom Vulkan Driver: ").append(cd.name).append(" (").append(cd.dirPath).append('/').append(cd.libName).append(")\n");
+            sb.append("Custom Vulkan Driver: ").append(cd.name).append(cd.version.isEmpty() ? " (version N/D)" : " v" + cd.version).append(" (").append(cd.dirPath).append('/').append(cd.libName).append(")\n");
         }
         String lastDiag = readSmallFile(new File(userDir(this), "last_diag.txt"));
         if (!lastDiag.isEmpty()) {

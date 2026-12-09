@@ -750,7 +750,7 @@ public class PadView extends View {
             } else if (a == MotionEvent.ACTION_MOVE && pinchTarget != -99 && e.getPointerCount() >= 2) {
                 float distance = pointerDistance(e);
                 if (pinchStartDistance > 0f && distance > 0f) {
-                    setTargetScale(pinchTarget, Math.max(0.01f, pinchStartScale * distance / pinchStartDistance));
+                    setTargetScale(pinchTarget, pinchStartScale * distance / pinchStartDistance);
                     recomputeLayout();
                     invalidate();
                 }

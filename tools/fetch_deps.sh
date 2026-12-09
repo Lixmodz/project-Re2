@@ -39,6 +39,14 @@ if [ ! -d dxvk-gplall/.git ]; then
   echo "dxvk-gplall GPLALL-master-2.6.9"
 fi
 
+# DXVK's DirectX headers are a Git submodule. A normal shallow clone leaves
+# include/native/directx empty, which breaks Android compilation at d3dcommon.h.
+git -C dxvk-gplall submodule update --init --depth 1 include/native/directx
+if [ ! -s dxvk-gplall/include/native/directx/d3dcommon.h ]; then
+  echo "error: DXVK DirectX headers missing (d3dcommon.h)" >&2
+  exit 1
+fi
+
 [ -d SDL3-3.2.12 ] || {
   get https://github.com/libsdl-org/SDL/releases/download/release-3.2.12/SDL3-3.2.12.tar.gz dl/SDL3-3.2.12.tar.gz
   tar xzf dl/SDL3-3.2.12.tar.gz

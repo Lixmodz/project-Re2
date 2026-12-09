@@ -1,6 +1,7 @@
 package ch.plum.re2recomp;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Intent;
@@ -674,7 +675,7 @@ public class Launcher extends Activity {
         drvBtn.setOnClickListener(v -> cycleDriver());
         importDrvBtn = new Button(this);
         importDrvBtn.setText(R.string.btn_import_driver);
-        importDrvBtn.setOnClickListener(v -> pickDriver());
+        importDrvBtn.setOnClickListener(v -> showDriverSourceDialog());
         removeDrvBtn = new Button(this);
         removeDrvBtn.setText(R.string.btn_remove_driver);
         removeDrvBtn.setOnClickListener(v -> {
@@ -1015,6 +1016,92 @@ public class Launcher extends Activity {
         i.setType("*/*");
         i.putExtra(Intent.EXTRA_MIME_TYPES, new String[] { "application/zip", "application/x-zip-compressed", "application/octet-stream" });
         startActivityForResult(i, PICK_PACK);
+    }
+
+    private void showDriverSourceDialog() {
+        String[] options = { "StevenMXZ Turnip catalog", "Import .zip / .so from device" };
+        new AlertDialog.Builder(this)
+                .setTitle("Vulkan Drivers")
+                .setItems(options, (dialog, which) -> {
+                    if (which == 0) showStevenMXZCatalog();
+                    else pickDriver();
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void showStevenMXZCatalog() {
+        AlertDialog loading = new AlertDialog.Builder(this)
+                .setTitle("StevenMXZ Turnip")
+                .setMessage("Checking releases compatible with this Adreno GPU…")
+                .setCancelable(false)
+                .create();
+        loading.show();
+        new Thread(() -> {
+            try {
+                List<StevenMXZDriverCatalog.Asset> assets = StevenMXZDriverCatalog.fetchCompatible(this);
+                ui.post(() -> {
+                    if (isFinishing()) return;
+                    loading.dismiss();
+                    if (assets.isEmpty()) {
+                        new AlertDialog.Builder(this)
+                                .setTitle("StevenMXZ Turnip")
+                                .setMessage("No compatible Turnip ZIP packages were found for the detected Adreno tier.")
+                                .setPositiveButton("OK", null)
+                                .show();
+                        return;
+                    }
+                    String[] labels = new String[assets.size()];
+                    for (int i = 0; i < assets.size(); i++) labels[i] = assets.get(i).label();
+                    new AlertDialog.Builder(this)
+                            .setTitle("Compatible Turnip builds · " + assets.size())
+                            .setItems(labels, (dialog, which) -> downloadStevenMXZDriver(assets.get(which)))
+                            .setNegativeButton("Close", null)
+                            .show();
+                });
+            } catch (Exception e) {
+                ui.post(() -> {
+                    if (isFinishing()) return;
+                    loading.dismiss();
+                    new AlertDialog.Builder(this)
+                            .setTitle("Driver catalog unavailable")
+                            .setMessage(String.valueOf(e.getMessage()))
+                            .setPositiveButton("OK", null)
+                            .show();
+                });
+            }
+        }, "turnip-catalog").start();
+    }
+
+    private void downloadStevenMXZDriver(StevenMXZDriverCatalog.Asset asset) {
+        AlertDialog loading = new AlertDialog.Builder(this)
+                .setTitle("Downloading " + asset.name)
+                .setMessage("Downloading and checking the ARM64 Vulkan library…")
+                .setCancelable(false)
+                .create();
+        loading.show();
+        new Thread(() -> {
+            try {
+                File archive = StevenMXZDriverCatalog.download(this, asset);
+                VulkanDriverManager.CustomDriver driver =
+                        VulkanDriverManager.importDownloadedFile(this, archive, asset.tag);
+                getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                        .putString(VulkanDriverManager.PREF_DRIVER_MODE, "custom:" + driver.id).apply();
+                ui.post(() -> {
+                    if (isFinishing()) return;
+                    loading.dismiss();
+                    updateSettingButtons();
+                    status.setText(getString(R.string.drv_imported,
+                            driver.name + (driver.version.isEmpty() ? "" : " · " + driver.version)));
+                });
+            } catch (Exception e) {
+                ui.post(() -> {
+                    if (isFinishing()) return;
+                    loading.dismiss();
+                    status.setText(getString(R.string.drv_import_failed, String.valueOf(e.getMessage())));
+                });
+            }
+        }, "turnip-download").start();
     }
 
     private void pickDriver() {

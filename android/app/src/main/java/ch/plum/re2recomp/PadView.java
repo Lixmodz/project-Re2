@@ -504,9 +504,9 @@ public class PadView extends View {
                 if (i == 8) {
                     smallText.setColor(Color.rgb(210, 185, 235));
                     smallText.setTextSize(u * 0.23f);
-                    cv.drawText("2×", sx, rr.top + u * 0.34f, smallText);
-                    cv.drawText("3×", (sx + ex) * 0.5f, rr.top + u * 0.34f, smallText);
-                    cv.drawText("4×", ex, rr.top + u * 0.34f, smallText);
+                    cv.drawText("2×", sx, rr.top + u * 0.58f, smallText);
+                    cv.drawText("3×", (sx + ex) * 0.5f, rr.top + u * 0.58f, smallText);
+                    cv.drawText("4×", ex, rr.top + u * 0.58f, smallText);
                     smallText.setTextSize(u * 0.35f);
                 }
                 stroke.setStrokeCap(Paint.Cap.BUTT);

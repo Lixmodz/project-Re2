@@ -37,8 +37,9 @@ import java.util.Locale;
  * (Auto / Bundled Turnip / System / Custom .zip/.so), saves, presets, and launches the game.
  */
 public class Launcher extends Activity {
-    private static final int PICK_FOLDER = 1, PICK_PACK = 2, PICK_DRIVER = 3, EXPORT_LOG = 4;
+    private static final int PICK_FOLDER = 1, PICK_PACK = 2, PICK_DRIVER = 3, EXPORT_LOG = 4, PICK_LOSSLESS_DLL = 5;
     static final String PREFS = "re2recomp";
+    static final String PREF_LOSSLESS_DLL = "lossless_dll_path";
     static final String PREF_RES = "res_mode";     // 540 | 720 | 900 | 1080 | native
     static final String PREF_PRESET = "gfx_preset"; // low | balanced | high
     static final String PREF_FPS = "fps_cap";      // 30 | 48 | 60
@@ -64,7 +65,7 @@ public class Launcher extends Activity {
     private TextView status, helpView;
     private ProgressBar bar;
     private Button play, importBtn, packBtn, cancelBtn;
-    private Button presetBtn, resBtn, fpsBtn, touchBtn, drvBtn, importDrvBtn, removeDrvBtn, clearJitBtn, copyLogBtn, exportLogBtn;
+    private Button presetBtn, resBtn, fpsBtn, touchBtn, drvBtn, importDrvBtn, removeDrvBtn, clearJitBtn, copyLogBtn, exportLogBtn, losslessBtn;
     private Button hudBtn, turboBtn, perfLogBtn, cpuBtn, shaderBtn, aspectBtn, interlacedBtn, gpuProfBtn, frameQueueBtn, tbdrSafeBtn;
     private Button dxvkBtn, asyncBtn, vramBtn, rumbleBtn;
     private android.os.ParcelFileDescriptor packFd;
@@ -709,6 +710,15 @@ public class Launcher extends Activity {
         settingsRow2.addView(touchBtn, wp);
         ajustesPanel.addView(settingsRow2);
 
+        LinearLayout losslessRow = new LinearLayout(this);
+        losslessRow.setOrientation(LinearLayout.VERTICAL);
+        losslessRow.setPadding(0, dp(6), 0, 0);
+        losslessBtn = new Button(this);
+        losslessBtn.setOnClickListener(v -> pickLosslessDll());
+        updateLosslessButton();
+        losslessRow.addView(losslessBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52)));
+        ajustesPanel.addView(losslessRow);
+
         LinearLayout settingsRow3 = new LinearLayout(this);
         settingsRow3.setOrientation(LinearLayout.HORIZONTAL);
         settingsRow3.setPadding(0, dp(6), 0, 0);
@@ -1031,6 +1041,22 @@ public class Launcher extends Activity {
         startActivityForResult(i, PICK_DRIVER);
     }
 
+    private void updateLosslessButton() {
+        String path = getSharedPreferences(PREFS, MODE_PRIVATE).getString(PREF_LOSSLESS_DLL, "");
+        File dll = path == null || path.isEmpty() ? null : new File(path);
+        if (losslessBtn != null) {
+            losslessBtn.setText(dll != null && dll.isFile() && dll.length() > 512 * 1024
+                    ? "Lossless.dll  ✓  Importada" : "Importar Lossless.dll");
+        }
+    }
+
+    private void pickLosslessDll() {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("*/*");
+        startActivityForResult(i, PICK_LOSSLESS_DLL);
+    }
+
     private void pickFolder() {
         Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
         startActivityForResult(i, PICK_FOLDER);
@@ -1054,6 +1080,48 @@ public class Launcher extends Activity {
                     ui.post(() -> status.setText(getString(R.string.status_log_export_failed, String.valueOf(e.getMessage()))));
                 }
             }, "log-export").start();
+            return;
+        }
+        if (req == PICK_LOSSLESS_DLL && res == RESULT_OK && data != null && data.getData() != null) {
+            Uri uri = data.getData();
+            new Thread(() -> {
+                File dir = new File(getFilesDir(), "framegen");
+                File target = new File(dir, "Lossless.dll");
+                File temp = new File(dir, "Lossless.dll.tmp");
+                try {
+                    if (!dir.exists() && !dir.mkdirs()) throw new java.io.IOException("No se pudo crear la carpeta framegen");
+                    long total = 0;
+                    byte[] head = new byte[2];
+                    try (InputStream in = getContentResolver().openInputStream(uri);
+                         java.io.BufferedInputStream bin = new java.io.BufferedInputStream(in);
+                         java.io.FileOutputStream out = new java.io.FileOutputStream(temp)) {
+                        if (bin == null) throw new java.io.IOException("Archivo no legible");
+                        int first = bin.read();
+                        int second = bin.read();
+                        if (first != 'M' || second != 'Z') throw new java.io.IOException("El archivo seleccionado no parece ser una DLL PE válida");
+                        out.write(first); out.write(second); total = 2;
+                        byte[] buffer = new byte[65536];
+                        int n;
+                        while ((n = bin.read(buffer)) > 0) {
+                            total += n;
+                            if (total > 64L * 1024L * 1024L) throw new java.io.IOException("La DLL supera el límite de 64 MB");
+                            out.write(buffer, 0, n);
+                        }
+                        out.flush();
+                    }
+                    if (total < 512 * 1024) throw new java.io.IOException("La DLL parece incompleta");
+                    if (target.exists() && !target.delete()) throw new java.io.IOException("No se pudo reemplazar la DLL anterior");
+                    if (!temp.renameTo(target)) throw new java.io.IOException("No se pudo guardar Lossless.dll");
+                    getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(PREF_LOSSLESS_DLL, target.getAbsolutePath()).apply();
+                    ui.post(() -> {
+                        updateLosslessButton();
+                        status.setText("Lossless.dll importada. Falta inicializar el backend Vulkan.");
+                    });
+                } catch (Exception e) {
+                    temp.delete();
+                    ui.post(() -> status.setText("Error al importar Lossless.dll: " + String.valueOf(e.getMessage())));
+                }
+            }, "lossless-dll-import").start();
             return;
         }
         if (req == PICK_DRIVER && res == RESULT_OK && data != null && data.getData() != null) {

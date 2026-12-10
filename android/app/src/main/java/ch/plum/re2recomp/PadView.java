@@ -28,6 +28,8 @@ public class PadView extends View {
 
     private static final String PREF_LAYOUT = "touch_layout_v1";
     private static final String PREF_FPS_OVERLAY = "fps_overlay";
+    private static final String PREF_FRAMEGEN_ENABLED = "framegen_enabled";
+    private static final String PREF_FRAMEGEN_MULTIPLIER = "framegen_multiplier";
     private static final float MIN_TOUCH_SCALE = 0.60f, MAX_TOUCH_SCALE = 1.60f;
     private static final float[] SCALES = { 0.80f, 1.00f, 1.15f, 1.30f };
     private static final float[] SENS_STEPS = { 0.50f, 0.75f, 1.00f, 1.50f, 2.00f };
@@ -70,7 +72,7 @@ public class PadView extends View {
     private final RectF editDoneBtn = new RectF();
     private final RectF drawerRect = new RectF();
     private final RectF drawerClose = new RectF();
-    private final RectF[] drawerRows = new RectF[7];
+    private final RectF[] drawerRows = new RectF[9];
     private int activeSlider = -1;
 
     private final SharedPreferences prefs;
@@ -82,6 +84,8 @@ public class PadView extends View {
     private float touchScale = 1.0f;
     private float mouseSens = 1.0f;
     private int rumbleMode = 3;
+    private boolean frameGenEnabled;
+    private int frameGenMultiplier = 2;
 
     private View gameSurface;
     private float lookX, lookY;
@@ -173,6 +177,8 @@ public class PadView extends View {
         mouseSens = prefs.getFloat(Launcher.PREF_MOUSE_SENS, 1.0f);
         rumbleMode = prefs.getInt(Launcher.PREF_RUMBLE, 3);
         showFpsOverlay = prefs.getBoolean(PREF_FPS_OVERLAY, prefs.getBoolean(Launcher.PREF_FPS_HUD, false));
+        frameGenMultiplier = Math.max(2, Math.min(4, prefs.getInt(PREF_FRAMEGEN_MULTIPLIER, 2)));
+        frameGenEnabled = prefs.getBoolean(PREF_FRAMEGEN_ENABLED, false) && isLosslessDllAvailable();
         loadLayout();
 
         stroke.setStyle(Paint.Style.STROKE);
@@ -305,9 +311,9 @@ public class PadView extends View {
 
         /* Quick Settings Drawer panel (right side, translucent dark card) */
         float dw = Math.min(w * 0.44f, u * 8.2f);
-        float dh = Math.min(h - u * 1.6f, u * 9.8f);
+        float dh = Math.min(h - u * 0.8f, u * 11.2f);
         float dl = w - dw - u * 0.4f;
-        float dt = u * 1.35f;
+        float dt = u * 0.4f;
         drawerRect.set(dl, dt, dl + dw, dt + dh);
         drawerClose.set(drawerRect.right - u * 1.1f, drawerRect.top + u * 0.2f,
                         drawerRect.right - u * 0.25f, drawerRect.top + u * 0.95f);
@@ -434,6 +440,13 @@ public class PadView extends View {
         }
     }
 
+    private boolean isLosslessDllAvailable() {
+        String path = prefs.getString(Launcher.PREF_LOSSLESS_DLL, "");
+        if (path == null || path.isEmpty()) return false;
+        java.io.File dll = new java.io.File(path);
+        return dll.isFile() && dll.length() >= 512 * 1024;
+    }
+
     private void drawQuickDrawer(Canvas cv) {
         fill.setColor(Color.argb(232, 17, 10, 25));
         stroke.setColor(Color.argb(220, 166, 105, 230));
@@ -463,6 +476,8 @@ public class PadView extends View {
             String.format(Locale.US, "Mouse / Look Sens:  %.2f×", mouseSens),
             "Rumble:  " + rumbleLabel(),
             "FPS Overlay:  " + (showFpsOverlay ? "On" : "Off"),
+            "Frame Generation (Lossless):  " + (isLosslessDllAvailable() ? (frameGenEnabled ? "On" : "Off") : "Importa Lossless.dll"),
+            "Multiplicador de fotogramas:  " + frameGenMultiplier + "×",
         };
         for (int i = 0; i < drawerRows.length; i++) {
             RectF rr = drawerRows[i];
@@ -471,11 +486,13 @@ public class PadView extends View {
             cv.drawRoundRect(rr, 16, 16, fill);
             cv.drawRoundRect(rr, 16, 16, stroke);
             leftText.setColor(Color.rgb(242, 238, 250));
-            if (i == 2 || i == 3) {
-                cv.drawText(labels[i], rr.left + u * 0.35f, rr.top + u * 0.43f, leftText);
+            if (i == 2 || i == 3 || i == 8) {
+                cv.drawText(labels[i], rr.left + u * 0.35f, rr.top + u * 0.34f, leftText);
                 float sx = rr.left + u * 0.55f, ex = rr.right - u * 0.55f;
-                float sy = rr.bottom - u * 0.34f;
-                float fraction = i == 2 ? (Math.max(1, Math.min(100, Math.round(touchOpacity * 100f))) - 1) / 99f : (Math.max(1f, Math.min(100f, (touchScale - MIN_TOUCH_SCALE) * 99f / (MAX_TOUCH_SCALE - MIN_TOUCH_SCALE) + 1f)) - 1f) / 99f;
+                float sy = rr.bottom - u * 0.22f;
+                float fraction = i == 2 ? (Math.max(1, Math.min(100, Math.round(touchOpacity * 100f))) - 1) / 99f
+                        : i == 3 ? (Math.max(1f, Math.min(100f, (touchScale - MIN_TOUCH_SCALE) * 99f / (MAX_TOUCH_SCALE - MIN_TOUCH_SCALE) + 1f)) - 1f) / 99f
+                        : (frameGenMultiplier - 2) / 2f;
                 stroke.setStrokeWidth(Math.max(4f, u * 0.075f));
                 stroke.setStrokeCap(Paint.Cap.ROUND);
                 stroke.setColor(Color.argb(105, 210, 190, 230));
@@ -484,6 +501,14 @@ public class PadView extends View {
                 cv.drawLine(sx, sy, sx + (ex - sx) * fraction, sy, stroke);
                 fill.setColor(Color.rgb(224, 195, 255));
                 cv.drawCircle(sx + (ex - sx) * fraction, sy, u * 0.20f, fill);
+                if (i == 8) {
+                    smallText.setColor(Color.rgb(210, 185, 235));
+                    smallText.setTextSize(u * 0.23f);
+                    cv.drawText("2×", sx, rr.top + u * 0.34f, smallText);
+                    cv.drawText("3×", (sx + ex) * 0.5f, rr.top + u * 0.34f, smallText);
+                    cv.drawText("4×", ex, rr.top + u * 0.34f, smallText);
+                    smallText.setTextSize(u * 0.35f);
+                }
                 stroke.setStrokeCap(Paint.Cap.BUTT);
                 stroke.setStrokeWidth(3f);
             } else {
@@ -493,7 +518,7 @@ public class PadView extends View {
     }
 
     private void setSliderValue(int row, float x) {
-        if (row != 2 && row != 3) return;
+        if (row != 2 && row != 3 && row != 8) return;
         RectF rr = drawerRows[row];
         float left = rr.left + Math.min(viewW, viewH) / 12f * 0.55f;
         float right = rr.right - Math.min(viewW, viewH) / 12f * 0.55f;
@@ -502,11 +527,14 @@ public class PadView extends View {
             int value = Math.max(1, Math.min(100, Math.round(1f + fraction * 99f)));
             touchOpacity = value / 100f;
             prefs.edit().putFloat(Launcher.PREF_TOUCH_OPACITY, touchOpacity).apply();
-        } else {
+        } else if (row == 3) {
             int value = Math.max(1, Math.min(100, Math.round(1f + fraction * 99f)));
             touchScale = MIN_TOUCH_SCALE + ((value - 1) / 99f) * (MAX_TOUCH_SCALE - MIN_TOUCH_SCALE);
             prefs.edit().putFloat(Launcher.PREF_TOUCH_SCALE, touchScale).apply();
             recomputeLayout();
+        } else {
+            frameGenMultiplier = Math.max(2, Math.min(4, Math.round(2f + fraction * 2f)));
+            prefs.edit().putInt(PREF_FRAMEGEN_MULTIPLIER, frameGenMultiplier).apply();
         }
         invalidate();
     }
@@ -561,6 +589,16 @@ public class PadView extends View {
                 prefs.edit().putBoolean(PREF_FPS_OVERLAY, showFpsOverlay).apply();
                 removeCallbacks(fpsTicker);
                 if (showFpsOverlay) postDelayed(fpsTicker, 250);
+                break;
+            case 7: /* Lossless Frame Generation toggle */
+                if (isLosslessDllAvailable()) {
+                    frameGenEnabled = !frameGenEnabled;
+                    prefs.edit().putBoolean(PREF_FRAMEGEN_ENABLED, frameGenEnabled).apply();
+                }
+                break;
+            case 8: /* Frame Generation multiplier slider */
+                activeSlider = 8;
+                setSliderValue(8, x);
                 break;
             }
             invalidate();

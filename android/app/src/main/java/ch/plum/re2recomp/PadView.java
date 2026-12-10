@@ -438,12 +438,12 @@ public class PadView extends View {
         fill.setColor(Color.argb(232, 17, 10, 25));
         stroke.setColor(Color.argb(220, 166, 105, 230));
         cv.drawRoundRect(drawerRect, 24, 24, fill);
+        float u = Math.min(viewW, viewH) / 12f;
         stroke.setStrokeWidth(Math.max(2f, u * 0.025f));
         cv.drawRoundRect(drawerRect, 24, 24, stroke);
 
         String dxvk = "";
         try { dxvk = Re2Activity.nativeGetDxvkName(); } catch (Throwable ignored) { }
-        float u = Math.min(viewW, viewH) / 12f;
         leftText.setColor(Color.rgb(195, 145, 255));
         leftText.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
         cv.drawText("AJUSTES RÁPIDOS  ·  DXVK " + dxvk, drawerRect.left + u * 0.4f, drawerRect.top + u * 0.72f, leftText);

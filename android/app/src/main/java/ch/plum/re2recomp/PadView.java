@@ -70,6 +70,7 @@ public class PadView extends View {
     private final RectF drawerRect = new RectF();
     private final RectF drawerClose = new RectF();
     private final RectF[] drawerRows = new RectF[7];
+    private int activeSlider = -1;
 
     private final SharedPreferences prefs;
     private boolean shown;
@@ -435,14 +436,16 @@ public class PadView extends View {
     private void drawQuickDrawer(Canvas cv) {
         fill.setColor(Color.argb(232, 17, 10, 25));
         stroke.setColor(Color.argb(220, 166, 105, 230));
-        cv.drawRoundRect(drawerRect, 20, 20, fill);
-        cv.drawRoundRect(drawerRect, 20, 20, stroke);
+        cv.drawRoundRect(drawerRect, 24, 24, fill);
+        stroke.setStrokeWidth(Math.max(2f, u * 0.025f));
+        cv.drawRoundRect(drawerRect, 24, 24, stroke);
 
         String dxvk = "";
         try { dxvk = Re2Activity.nativeGetDxvkName(); } catch (Throwable ignored) { }
         float u = Math.min(viewW, viewH) / 12f;
         leftText.setColor(Color.rgb(195, 145, 255));
-        cv.drawText("Quick Settings  ·  DXVK " + dxvk, drawerRect.left + u * 0.4f, drawerRect.top + u * 0.72f, leftText);
+        leftText.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        cv.drawText("AJUSTES RÁPIDOS  ·  DXVK " + dxvk, drawerRect.left + u * 0.4f, drawerRect.top + u * 0.72f, leftText);
 
         fill.setColor(Color.argb(150, 60, 54, 58));
         stroke.setColor(Color.argb(170, 255, 255, 255));
@@ -454,31 +457,33 @@ public class PadView extends View {
         String[] labels = {
             "Edit Touch Layout:  " + (editMode ? "Editing..." : "Tap to Drag"),
             "Reset Touch Layout",
-            String.format(Locale.US, "Touch Opacity:  %d%%", Math.round(touchOpacity * 100f)),
-            String.format(Locale.US, "Control Size:  %.2f×", touchScale),
+            String.format(Locale.US, "Opacidad táctil     %d / 100", Math.max(1, Math.min(100, Math.round(touchOpacity * 100f)))),
+            String.format(Locale.US, "Tamaño de controles     %d / 100", Math.max(1, Math.min(100, Math.round((touchScale - MIN_TOUCH_SCALE) * 99f / (MAX_TOUCH_SCALE - MIN_TOUCH_SCALE) + 1f))),
             String.format(Locale.US, "Mouse / Look Sens:  %.2f×", mouseSens),
             "Rumble:  " + rumbleLabel(),
             "FPS Overlay:  " + (showFpsOverlay ? "On" : "Off"),
         };
         for (int i = 0; i < drawerRows.length; i++) {
             RectF rr = drawerRows[i];
-            fill.setColor(i == 0 && editMode ? Color.argb(190, 196, 132, 24) : Color.argb(155, 42, 38, 44));
-            stroke.setColor(Color.argb(110, 255, 255, 255));
-            cv.drawRoundRect(rr, 12, 12, fill);
-            cv.drawRoundRect(rr, 12, 12, stroke);
+            fill.setColor(i == 0 && editMode ? Color.argb(220, 91, 53, 130) : Color.argb(205, 34, 25, 45));
+            stroke.setColor(Color.argb(145, 151, 111, 190));
+            cv.drawRoundRect(rr, 16, 16, fill);
+            cv.drawRoundRect(rr, 16, 16, stroke);
             leftText.setColor(Color.rgb(242, 238, 250));
             if (i == 2 || i == 3) {
                 cv.drawText(labels[i], rr.left + u * 0.35f, rr.top + u * 0.43f, leftText);
                 float sx = rr.left + u * 0.55f, ex = rr.right - u * 0.55f;
                 float sy = rr.bottom - u * 0.34f;
-                float fraction = i == 2 ? touchOpacity : (touchScale - MIN_TOUCH_SCALE) / (MAX_TOUCH_SCALE - MIN_TOUCH_SCALE);
-                stroke.setStrokeWidth(Math.max(3f, u * 0.07f));
-                stroke.setColor(Color.argb(120, 210, 190, 230));
+                float fraction = i == 2 ? (Math.max(1, Math.min(100, Math.round(touchOpacity * 100f))) - 1) / 99f : (Math.max(1f, Math.min(100f, (touchScale - MIN_TOUCH_SCALE) * 99f / (MAX_TOUCH_SCALE - MIN_TOUCH_SCALE) + 1f)) - 1f) / 99f;
+                stroke.setStrokeWidth(Math.max(4f, u * 0.075f));
+                stroke.setStrokeCap(Paint.Cap.ROUND);
+                stroke.setColor(Color.argb(105, 210, 190, 230));
                 cv.drawLine(sx, sy, ex, sy, stroke);
                 stroke.setColor(Color.rgb(184, 125, 255));
                 cv.drawLine(sx, sy, sx + (ex - sx) * fraction, sy, stroke);
                 fill.setColor(Color.rgb(224, 195, 255));
-                cv.drawCircle(sx + (ex - sx) * fraction, sy, u * 0.16f, fill);
+                cv.drawCircle(sx + (ex - sx) * fraction, sy, u * 0.20f, fill);
+                stroke.setStrokeCap(Paint.Cap.BUTT);
                 stroke.setStrokeWidth(3f);
             } else {
                 cv.drawText(labels[i], rr.left + u * 0.35f, rr.centerY() + leftText.getTextSize() / 3f, leftText);
@@ -493,10 +498,12 @@ public class PadView extends View {
         float right = rr.right - Math.min(viewW, viewH) / 12f * 0.55f;
         float fraction = Math.max(0f, Math.min(1f, (x - left) / Math.max(1f, right - left)));
         if (row == 2) {
-            touchOpacity = Math.max(0.01f, fraction);
+            int value = Math.max(1, Math.min(100, Math.round(1f + fraction * 99f)));
+            touchOpacity = value / 100f;
             prefs.edit().putFloat(Launcher.PREF_TOUCH_OPACITY, touchOpacity).apply();
         } else {
-            touchScale = MIN_TOUCH_SCALE + fraction * (MAX_TOUCH_SCALE - MIN_TOUCH_SCALE);
+            int value = Math.max(1, Math.min(100, Math.round(1f + fraction * 99f)));
+            touchScale = MIN_TOUCH_SCALE + ((value - 1) / 99f) * (MAX_TOUCH_SCALE - MIN_TOUCH_SCALE);
             prefs.edit().putFloat(Launcher.PREF_TOUCH_SCALE, touchScale).apply();
             recomputeLayout();
         }
@@ -530,9 +537,11 @@ public class PadView extends View {
                 resetLayout();
                 break;
             case 2: /* Opacity slider */
+                activeSlider = 2;
                 setSliderValue(2, x);
                 break;
             case 3: /* Control size slider */
+                activeSlider = 3;
                 setSliderValue(3, x);
                 recomputeLayout();
                 break;
@@ -702,12 +711,10 @@ public class PadView extends View {
                 } else {
                     handleDrawerTap(e.getX(idx), e.getY(idx));
                 }
-            } else if (a == MotionEvent.ACTION_MOVE) {
-                for (int pi = 0; pi < e.getPointerCount(); pi++) {
-                    float px = e.getX(pi), py = e.getY(pi);
-                    if (drawerRows[2].contains(px, py)) setSliderValue(2, px);
-                    else if (drawerRows[3].contains(px, py)) setSliderValue(3, px);
-                }
+            } else if (a == MotionEvent.ACTION_MOVE && activeSlider >= 0) {
+                setSliderValue(activeSlider, e.getX(0));
+            } else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
+                activeSlider = -1;
             }
             return true;
         }

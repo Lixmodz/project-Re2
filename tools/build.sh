@@ -104,21 +104,24 @@ if [ ! -f "$SRC269/PREPARE_269_SHA256" ] || [ "$(cat "$SRC269/PREPARE_269_SHA256
   python3 gfx/dxvk/prepare_269.py third_party/dxvk-gplall "$SRC269"
 fi
 
-echo "== 4/7 compile native Android libraries (arm64-v8a, 16-KiB aligned)"
+echo "== 4/8 compile native Android libraries (arm64-v8a, 16-KiB aligned)"
 W64_LAZY_JIT=1 sh tools/build_android_so.sh
 
-echo "== 5/7 verify clean-room ELF invariants (0 lifted symbols, 16-KiB PT_LOAD)"
+echo "== 5/8 build and package Bloodframe LSFG 3.1 backend (ARM64)"
+sh tools/build_bloodframe.sh
+
+echo "== 6/8 verify clean-room ELF invariants (0 lifted symbols, 16-KiB PT_LOAD)"
 LIFTED=$("$NM" -D android/app/src/main/jniLibs/arm64-v8a/libmain.so 2>/dev/null | grep -cE " sub_14[0-9a-f]{6}" || true)
 [ "$LIFTED" = "0" ] || { echo "ERROR: lifted symbols found in libmain.so ($LIFTED)"; exit 1; }
 "$READELF" -lW android/app/src/main/jniLibs/arm64-v8a/libmain.so | grep LOAD
 echo "Clean-room ELF check PASS (0 lifted symbols)"
 
-echo "== 6/7 generate procedural launcher icons"
+echo "== 7/8 generate procedural launcher icons"
 if [ ! -f android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png ] || [ ! -f docs/icon_512.png ] || [ -n "$FORCE" ]; then
   python3 tools/make_icon.py android/app/src/main/res
 fi
 
-echo "== 7/7 build, 16-KiB zipalign & v2+v3 sign APK (no v4 .idsig)"
+echo "== 8/8 build, 16-KiB zipalign & v2+v3 sign APK (no v4 .idsig)"
 if [ -z "$RE2_KEYSTORE" ]; then
   KS="$ROOT/work/release.keystore"
   mkdir -p "$ROOT/work"

@@ -459,7 +459,7 @@ public class PadView extends View {
             "Edit Touch Layout:  " + (editMode ? "Editing..." : "Tap to Drag"),
             "Reset Touch Layout",
             String.format(Locale.US, "Opacidad táctil     %d / 100", Math.max(1, Math.min(100, Math.round(touchOpacity * 100f)))),
-            String.format(Locale.US, "Tamaño de controles     %d / 100", Math.max(1, Math.min(100, Math.round((touchScale - MIN_TOUCH_SCALE) * 99f / (MAX_TOUCH_SCALE - MIN_TOUCH_SCALE) + 1f))),
+            String.format(Locale.US, "Tamaño de controles     %d / 100", Math.max(1, Math.min(100, Math.round((touchScale - MIN_TOUCH_SCALE) * 99f / (MAX_TOUCH_SCALE - MIN_TOUCH_SCALE) + 1f)))),
             String.format(Locale.US, "Mouse / Look Sens:  %.2f×", mouseSens),
             "Rumble:  " + rumbleLabel(),
             "FPS Overlay:  " + (showFpsOverlay ? "On" : "Off"),

@@ -523,6 +523,24 @@ public class Launcher extends Activity {
         }
     }
 
+    private void styleButtons(View view) {
+        if (view instanceof Button) {
+            Button b = (Button) view;
+            b.setAllCaps(false);
+            b.setTextColor(Color.rgb(245, 239, 252));
+            b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+            b.setTypeface(Typeface.DEFAULT_BOLD);
+            android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+            bg.setColor(Color.rgb(35, 24, 49));
+            bg.setCornerRadius(dp(18));
+            bg.setStroke(dp(1), Color.rgb(91, 67, 122));
+            b.setBackground(bg);
+            b.setPadding(dp(12), dp(8), dp(12), dp(8));
+        } else if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) styleButtons(group.getChildAt(i));
+        }
+    }
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         if (!isTaskRoot() && Intent.ACTION_MAIN.equals(getIntent().getAction())
@@ -537,18 +555,18 @@ public class Launcher extends Activity {
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
         col.setPadding(dp(28), dp(22), dp(28), dp(22));
-        col.setBackgroundColor(Color.rgb(18, 14, 16));
+        col.setBackgroundColor(Color.rgb(10, 6, 16));
 
         TextView title = new TextView(this);
         title.setText(R.string.app_name);
-        title.setTextColor(Color.rgb(218, 56, 58));
+        title.setTextColor(Color.rgb(190, 132, 255));
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 32);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         col.addView(title);
 
         TextView credit = new TextView(this);
         credit.setText("Modified and Enhanced by XHYN_PH");
-        credit.setTextColor(Color.rgb(236, 132, 134));
+        credit.setTextColor(Color.rgb(185, 145, 225));
         credit.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         credit.setPaintFlags(credit.getPaintFlags() | android.graphics.Paint.UNDERLINE_TEXT_FLAG);
         credit.setPadding(0, dp(2), 0, dp(4));
@@ -560,12 +578,12 @@ public class Launcher extends Activity {
 
         TextView sub = new TextView(this);
         sub.setText(getString((!BuildConfig.LAZY_JIT || Re2Activity.hasBundledAot(this)) ? R.string.subtitle_aot : R.string.subtitle_lazy, BuildConfig.VERSION_NAME));
-        sub.setTextColor(Color.rgb(182, 174, 170));
+        sub.setTextColor(Color.rgb(190, 178, 205));
         sub.setPadding(0, 0, 0, dp(14));
         col.addView(sub);
 
         status = new TextView(this);
-        status.setTextColor(Color.rgb(236, 232, 228));
+        status.setTextColor(Color.rgb(238, 232, 246));
         status.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         status.setPadding(0, 0, 0, dp(8));
         col.addView(status);
@@ -578,7 +596,7 @@ public class Launcher extends Activity {
         LinearLayout.LayoutParams wp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
 
         LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setOrientation(LinearLayout.VERTICAL);
         row.setPadding(0, dp(8), 0, 0);
         play = new Button(this);
         play.setText(R.string.btn_play);
@@ -593,12 +611,38 @@ public class Launcher extends Activity {
         cancelBtn.setText(R.string.btn_cancel);
         cancelBtn.setVisibility(View.GONE);
         cancelBtn.setOnClickListener(v -> { if (importer != null) importer.cancel(); });
-        row.addView(play, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0.8f));
-        row.addView(importBtn, wp);
-        row.addView(packBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1.2f));
-        row.addView(cancelBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        row.addView(play, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(54)));
+        row.addView(importBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(54)));
+        row.addView(packBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(54)));
+        row.addView(cancelBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)));
         col.addView(row);
 
+        LinearLayout ajustesPanel = new LinearLayout(this);
+        ajustesPanel.setOrientation(LinearLayout.VERTICAL);
+        ajustesPanel.setVisibility(View.GONE);
+        LinearLayout opcionPanel = new LinearLayout(this);
+        opcionPanel.setOrientation(LinearLayout.VERTICAL);
+        opcionPanel.setVisibility(View.GONE);
+        Button ajustesMenu = new Button(this);
+        ajustesMenu.setText("⚙ Ajustes");
+        ajustesMenu.setOnClickListener(v -> {
+            boolean show = ajustesPanel.getVisibility() != View.VISIBLE;
+            ajustesPanel.setVisibility(show ? View.VISIBLE : View.GONE);
+            opcionPanel.setVisibility(View.GONE);
+        });
+        Button opcionMenu = new Button(this);
+        opcionMenu.setText("☰ Opción");
+        opcionMenu.setOnClickListener(v -> {
+            boolean show = opcionPanel.getVisibility() != View.VISIBLE;
+            opcionPanel.setVisibility(show ? View.VISIBLE : View.GONE);
+            ajustesPanel.setVisibility(View.GONE);
+        });
+        LinearLayout.LayoutParams menuLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56));
+        menuLp.topMargin = dp(8);
+        col.addView(ajustesMenu, menuLp);
+        col.addView(ajustesPanel);
+        col.addView(opcionMenu, menuLp);
+        col.addView(opcionPanel);
         LinearLayout settingsRow1 = new LinearLayout(this);
         settingsRow1.setOrientation(LinearLayout.HORIZONTAL);
         settingsRow1.setPadding(0, dp(8), 0, 0);
@@ -629,7 +673,7 @@ public class Launcher extends Activity {
         settingsRow1.addView(presetBtn, wp);
         settingsRow1.addView(resBtn, wp);
         settingsRow1.addView(fpsBtn, wp);
-        col.addView(settingsRow1);
+        ajustesPanel.addView(settingsRow1);
 
         LinearLayout settingsRow2 = new LinearLayout(this);
         settingsRow2.setOrientation(LinearLayout.HORIZONTAL);
@@ -663,7 +707,7 @@ public class Launcher extends Activity {
         settingsRow2.addView(importDrvBtn, wp);
         settingsRow2.addView(removeDrvBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT));
         settingsRow2.addView(touchBtn, wp);
-        col.addView(settingsRow2);
+        ajustesPanel.addView(settingsRow2);
 
         LinearLayout settingsRow3 = new LinearLayout(this);
         settingsRow3.setOrientation(LinearLayout.HORIZONTAL);
@@ -686,10 +730,9 @@ public class Launcher extends Activity {
             p.edit().putBoolean(PREF_PERF_LOG, !p.getBoolean(PREF_PERF_LOG, true)).apply();
             updateSettingButtons();
         });
-        settingsRow3.addView(hudBtn, wp);
         settingsRow3.addView(turboBtn, wp);
         settingsRow3.addView(perfLogBtn, wp);
-        col.addView(settingsRow3);
+        opcionPanel.addView(settingsRow3);
 
         LinearLayout settingsRow4 = new LinearLayout(this);
         settingsRow4.setOrientation(LinearLayout.HORIZONTAL);
@@ -721,7 +764,7 @@ public class Launcher extends Activity {
         settingsRow4.addView(cpuBtn, wp);
         settingsRow4.addView(shaderBtn, wp);
         settingsRow4.addView(aspectBtn, wp);
-        col.addView(settingsRow4);
+        opcionPanel.addView(settingsRow4);
 
         LinearLayout settingsRow5 = new LinearLayout(this);
         settingsRow5.setOrientation(LinearLayout.HORIZONTAL);
@@ -742,7 +785,7 @@ public class Launcher extends Activity {
         });
         settingsRow5.addView(interlacedBtn, wp);
         settingsRow5.addView(gpuProfBtn, wp);
-        col.addView(settingsRow5);
+        opcionPanel.addView(settingsRow5);
 
         LinearLayout settingsRow6 = new LinearLayout(this);
         settingsRow6.setOrientation(LinearLayout.HORIZONTAL);
@@ -763,7 +806,7 @@ public class Launcher extends Activity {
         });
         settingsRow6.addView(frameQueueBtn, wp);
         settingsRow6.addView(tbdrSafeBtn, wp);
-        col.addView(settingsRow6);
+        opcionPanel.addView(settingsRow6);
 
         LinearLayout settingsRow7 = new LinearLayout(this);
         settingsRow7.setOrientation(LinearLayout.HORIZONTAL);
@@ -805,7 +848,7 @@ public class Launcher extends Activity {
         settingsRow7.addView(asyncBtn, wp);
         settingsRow7.addView(vramBtn, wp);
         settingsRow7.addView(rumbleBtn, wp);
-        col.addView(settingsRow7);
+        opcionPanel.addView(settingsRow7);
         updateSettingButtons();
 
         LinearLayout toolsRow = new LinearLayout(this);
@@ -846,9 +889,10 @@ public class Launcher extends Activity {
 
         ScrollView sv = new ScrollView(this);
         sv.setFillViewport(true);
-        sv.setBackgroundColor(Color.rgb(18, 14, 16));
+        sv.setBackgroundColor(Color.rgb(10, 6, 16));
         sv.addView(col);
         setContentView(sv);
+        styleButtons(col);
         refresh();
         if (getIntent().getBooleanExtra("autostart", false) && GameImporter.installed(gameDir(this))) {
             startGame();

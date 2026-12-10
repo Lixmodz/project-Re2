@@ -476,7 +476,7 @@ public class PadView extends View {
             String.format(Locale.US, "Mouse / Look Sens:  %.2f×", mouseSens),
             "Rumble:  " + rumbleLabel(),
             "FPS Overlay:  " + (showFpsOverlay ? "On" : "Off"),
-            "Frame Generation (Lossless):  " + (isLosslessDllAvailable() ? (frameGenEnabled ? "On" : "Off") : "Importa Lossless.dll"),
+            "Frame Generation (Lossless):  " + (isLosslessDllAvailable() ? (frameGenEnabled ? "On · backend pendiente" : "Off") : "Importa Lossless.dll"),
             "Multiplicador de fotogramas:  " + frameGenMultiplier + "×",
         };
         for (int i = 0; i < drawerRows.length; i++) {

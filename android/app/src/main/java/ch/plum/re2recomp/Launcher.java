@@ -1091,8 +1091,7 @@ public class Launcher extends Activity {
                 try {
                     if (!dir.exists() && !dir.mkdirs()) throw new java.io.IOException("No se pudo crear la carpeta framegen");
                     long total = 0;
-                    byte[] head = new byte[2];
-                    try (InputStream in = getContentResolver().openInputStream(uri);
+                    try (java.io.InputStream in = getContentResolver().openInputStream(uri);
                          java.io.BufferedInputStream bin = new java.io.BufferedInputStream(in);
                          java.io.FileOutputStream out = new java.io.FileOutputStream(temp)) {
                         if (bin == null) throw new java.io.IOException("Archivo no legible");

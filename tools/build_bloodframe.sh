@@ -11,6 +11,8 @@ CMAKE=${CMAKE:-$SDK/cmake/3.31.6/bin/cmake}
 [ -x "$CMAKE" ] || CMAKE=$(command -v cmake)
 NINJA=${NINJA:-$SDK/cmake/3.31.6/bin/ninja}
 [ -x "$NINJA" ] || NINJA=$(command -v ninja)
+PATH="$(dirname "$CMAKE"):$(dirname "$NINJA"):$PATH"
+export PATH
 command -v glslangValidator >/dev/null 2>&1 || {
   echo "Bloodframe: glslangValidator is required (install glslang-tools)" >&2; exit 1;
 }
